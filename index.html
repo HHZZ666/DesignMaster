@@ -3566,7 +3566,26 @@ async function runLayoutNode(id){
       const type=String(f.type||'');
       return type.startsWith('image/')||type==='application/pdf';
     });
-    const prompt=`${layoutPrompt}\n\n平面规划结构化数据参考：${JSON.stringify({
+    const zoneGuide=(Array.isArray(plan.zones)?plan.zones:[]).map((z,i)=>{
+      const pts=Array.isArray(z?.polygon)?z.polygon:[];
+      const rect=z?.rect&&typeof z.rect==='object'?z.rect:null;
+      const coordText=pts.length
+        ?`polygon=${pts.map(p=>Array.isArray(p)&&p.length>=2?`(${p[0]},${p[1]})`:null).filter(Boolean).join(' ')}`
+        :rect
+          ?`rect=(${rect.x},${rect.y},${rect.w},${rect.h})`
+          :'坐标见 json_plan';
+      return `${i+1}.${z?.label||z?.name||'功能区'} ${coordText}`;
+    }).filter(Boolean).join('；');
+    const refGuide=refs.length
+      ?'参考图片使用规则：输入图片仅作为建筑几何参考底图，绝对不是要你复制、回显或原样吐回。你必须在保持原始建筑外轮廓、承重墙、墙体走向、窗户位置、门洞位置1:1不变的前提下，重新生成一张新的功能平面布局图；输出必须明显不同于输入，因为必须新增功能分区标注、家具摆位和动线标注。'
+      :'无参考底图时，按 json_plan 严格绘制正交功能平面图。';
+    const prompt=`核心约束：${refGuide} 只输出平面图图像，不要输出任何文字说明或注释。严禁透视、轴测、彩色分析图、气泡图、写实渲染图。
+
+${layoutPrompt}
+
+功能分区坐标执行要求：${zoneGuide||'功能分区坐标见 json_plan。'} 功能分区的位置必须与 json_plan 中的 zones 坐标一致，分区边界线必须与墙线对齐，必须避免功能分区整体偏移、旋转错位或越过原始墙体边界。
+
+平面规划结构化数据参考：${JSON.stringify({
       title:plan.title||'功能平面布局图',
       entry:plan.entry||'',
       focal:plan.focal||'',
@@ -3577,7 +3596,9 @@ async function runLayoutNode(id){
       furniture:Array.isArray(plan.furniture)?plan.furniture:[],
       rooms:Array.isArray(plan.rooms)?plan.rooms:[],
       paths:Array.isArray(plan.paths)?plan.paths:[]
-    },null,2)}\n\n要求：这是基于原建筑平面图的功能线稿重绘任务，不是概念示意图任务。必须严格保持输入户型图的外轮廓、墙体走向、门窗开口和主要空间边界一致，只能在原图框架内做功能布置、家具摆位和动线标注。最终输出必须是严格俯视的 CAD 风格黑白线稿平面图，禁止出现气泡图、彩色分区图、轴测图、透视图或写实空间渲染。`;
+    },null,2)}
+
+收尾强约束：这是基于原建筑平面图的功能线稿重绘任务，不是概念示意图任务，不是原图复制任务。必须严格保持输入户型图的外轮廓、承重墙、墙体走向、门窗开口和窗户位置一致，只能在原图框架内做新的功能布置、家具摆位和动线标注。若结果只是简单复制原图且没有新增清晰的功能分区、家具和动线，则该结果错误，必须避免。最终输出必须是严格俯视的 CAD 风格黑白线稿平面图，只输出图像。`;
     const url=await generateGeminiImage(key,model,prompt,id,{aspectRatio,imageSize:'2K',refs,baseUrl:cfg.imgBaseUrl});
     if(!url)throw new Error('模型未返回平面布局图');
     n.images=[{url,label:'功能平面布局图',prompt:layoutPrompt,view:'layout'}];
@@ -5520,24 +5541,46 @@ function buildLayoutFallbackPrompt(planningNode,inputNode){
   const plan=planningNode?.plan||{};
   const title=plan.title||'功能平面布局图';
   const roomLabels=(Array.isArray(plan.rooms)?plan.rooms:[]).map(r=>r.label).filter(Boolean).join('、');
+  const zonesSummary=(Array.isArray(plan.zones)?plan.zones:[]).map((z,i)=>{
+    const pts=Array.isArray(z?.polygon)?z.polygon:[];
+    const rect=z?.rect&&typeof z.rect==='object'?z.rect:null;
+    const coordText=pts.length
+      ?`polygon=${pts.map(p=>Array.isArray(p)&&p.length>=2?`(${p[0]},${p[1]})`:null).filter(Boolean).join(' ')}` 
+      :rect
+        ?`rect=(${rect.x},${rect.y},${rect.w},${rect.h})`
+        :'坐标见 json_plan';
+    return `${i+1}.${z?.label||z?.name||'功能区'} ${coordText}`;
+  }).filter(Boolean).join('；');
   const hasInputPlan=(inputNode?.files||[]).some(f=>{
     const t=String(f.type||'');
     return t.startsWith('image/')||t==='application/pdf';
   });
   return [
-    `${title}。输出一张严格俯视的功能平面布局图，表现形式为 CAD 风格黑白线稿平面图，不要透视，不要轴测，不要手绘气泡图，不要彩色分区海报。`,
+    `${title}。绝对不要回显、复刻或简单描摹输入原图。输入图片只是建筑参考底图，不是最终成品；你必须基于它创建一张新的功能平面布局图，并且让输出明显不同于输入，因为输出中必须新增功能分区标注、家具摆位和动线标注。`,
+    '必须输出严格俯视的 CAD 风格黑白线稿平面图，只输出平面图图像，不要输出任何文字说明、注释段落或额外解释。',
     roomLabels?`功能空间至少包含：${roomLabels}。所有空间名称直接标注在对应区域内。`: '',
     hasInputPlan
-      ?'以输入建筑平面图为唯一几何参照：保留原始外轮廓、墙体厚度关系、门窗开口位置与主要空间边界，只在原框架内完成功能布置、家具摆位和动线组织。'
+      ?'以输入建筑平面图为唯一几何参照。原建筑的承重墙、外轮廓、窗户位置、墙体走向、门洞位置必须1:1保持；严禁改动建筑轮廓，严禁移动门窗，严禁让功能分区脱离原始墙线。'
       :'生成可落地的功能平面图，采用正交墙线、门窗开口、家具块位和中文功能标注。',
-    '画面要求：纯平面俯视、白色或浅灰底图、深色墙线、清晰门洞与窗洞、中文功能标注、简洁家具块位、适合方案汇报。',
-    '禁止输出：写实室内效果图、气泡图、彩色情绪图、分析海报、透视空间图。'
-  ].filter(Boolean).join('');
+    zonesSummary?`功能分区必须严格落在 json_plan 给定坐标范围内：${zonesSummary}。分区边界线必须与相邻墙线或结构边界对齐，必须避免功能分区整体偏移。`: '',
+    '画面要求：纯平面俯视、白色或浅灰底图、深色墙线、清晰门洞与窗洞、原始墙体走向、原始门窗位置、新的功能标注、新的家具摆位、清晰主次动线。',
+    '绝对不要输出写实室内效果图、气泡图、彩色情绪图、分析海报、透视空间图；严禁只把输入户型图原样吐回。最终只输出完成后的平面图图像。'
+  ].filter(Boolean).join('\n');
 }
 
 function normalizeLayoutPromptForImageModel(prompt,inputNode,plan){
   const raw=String(prompt||'').trim();
   const roomLabels=(Array.isArray(plan?.rooms)?plan.rooms:[]).map(r=>r.label).filter(Boolean).join('、');
+  const zonesSummary=(Array.isArray(plan?.zones)?plan.zones:[]).map((z,i)=>{
+    const pts=Array.isArray(z?.polygon)?z.polygon:[];
+    const rect=z?.rect&&typeof z.rect==='object'?z.rect:null;
+    const coordText=pts.length
+      ?`polygon=${pts.map(p=>Array.isArray(p)&&p.length>=2?`(${p[0]},${p[1]})`:null).filter(Boolean).join(' ')}`
+      :rect
+        ?`rect=(${rect.x},${rect.y},${rect.w},${rect.h})`
+        :'坐标见 json_plan';
+    return `${i+1}.${z?.label||z?.name||'功能区'} ${coordText}`;
+  }).filter(Boolean).join('；');
   const hasInputPlan=(inputNode?.files||[]).some(f=>{
     const t=String(f.type||'');
     return t.startsWith('image/')||t==='application/pdf';
@@ -5547,12 +5590,17 @@ function normalizeLayoutPromptForImageModel(prompt,inputNode,plan){
   banned.forEach(re=>{ cleaned=cleaned.replace(re,''); });
   cleaned=cleaned.replace(/\s+/g,' ').trim();
   const strict=[
+    '核心约束：这是一张“基于参考底图重新生成”的功能平面图，不是对输入原图的复制、回显或轻微描边。',
     '请输出严格俯视的建筑功能平面图。',
     '表现形式限定为 CAD 风格黑白线稿平面图与功能布置图。',
-    hasInputPlan?'必须直接依据输入建筑平面图绘制，保持原始外轮廓、墙体、门窗开口和主要空间边界一致，不得重新发明新的建筑轮廓。':'若无原图，则按正交平面图规则绘制。',
+    '只输出平面图图像，不要输出任何文字说明、解释段落或图外注释。',
+    hasInputPlan?'输入图片只是参考图，不是要你复制它；必须直接依据输入建筑平面图绘制新的功能布局结果，保持原始外轮廓、承重墙、墙体走向、窗户位置、门窗开口和主要空间边界1:1一致，不得重新发明新的建筑轮廓，也不得移动门窗位置。':'若无原图，则按正交平面图规则绘制。',
     roomLabels?`在平面内明确布置并标注：${roomLabels}。`:'',
-    '图中应包含：墙线、开口、功能分区边界、家具块位、入口方向、主要动线。',
-    '禁止输出任何气泡图、彩色分析图、透视图、轴测图或写实效果图。'
+    zonesSummary?`功能分区位置必须严格遵守 json_plan 的 zones 坐标：${zonesSummary}。各分区边界线必须与墙线或结构边界对齐，必须避免整体偏移、旋转错位或越出墙体。`: '',
+    '图中必须包含：原始墙线、原始门窗开口、功能分区边界、家具块位、入口方向、主要动线。',
+    '绝对不要输出任何气泡图、彩色分析图、透视图、轴测图或写实效果图。',
+    '严禁只把输入户型图原样吐回；如果结果与输入几乎一样且缺少新的功能分区、家具摆位、动线标注，则视为错误输出，必须避免。',
+    '收尾约束：保持原始外轮廓和门窗位置不变，在同一建筑框架内完成新的功能标注、家具摆位和动线组织，只输出完成后的平面图图像。'
   ].filter(Boolean).join(' ');
   return cleaned? `${cleaned} ${strict}`.trim() : strict;
 }
