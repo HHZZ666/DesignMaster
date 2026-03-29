@@ -1664,7 +1664,7 @@ ${liteBody('视口外节点已轻量化，移入当前视图后自动恢复完�
 <div class="resize-edge right" onmousedown="startResize(event,'${id}','x')"></div>
 <div class="resize-edge bottom" onmousedown="startResize(event,'${id}','y')"></div>
 <div class="resize-handle" onmousedown="startResize(event,'${id}','both')"></div>`;
-    setTimeout(()=>{if(n.board)renderBoardNode(id,n.board);},10);
+    if(n.board)setTimeout(()=>restoreOut(id),10);
     document.getElementById('canvas').appendChild(el);
     return;
   }
@@ -2004,12 +2004,14 @@ function selectNode(id){
   if(id&&nodes[id]){
     if(nodes[id].type==='thinking')restoreThinkingPreview(id);
     else if(nodes[id].type==='output')restoreOut(id);
+    else if(nodes[id].type==='board')restoreOut(id);
     else if(nodes[id].type==='result')restoreResult(id);
     if(nodes[id]._pendingSketch)flushPendingSketchForNode(id);
   }
   if(prev&&prev!==id&&nodes[prev]){
     if(nodes[prev].type==='thinking')restoreThinkingPreview(prev);
     else if(nodes[prev].type==='output')restoreOut(prev);
+    else if(nodes[prev].type==='board')restoreOut(prev);
     else if(nodes[prev].type==='result')restoreResult(prev);
   }
 }
@@ -2202,7 +2204,17 @@ function updateNodeStatusBadge(id){
 }
 
 function restoreOut(id){
-  const n=nodes[id];const oc=document.getElementById('oc_'+id);if(!oc)return;
+  const n=nodes[id];
+  if(!n)return;
+  if(n.type==='board'){
+    const content=document.getElementById('board_content_'+id);
+    if(!content)return;
+    if(n.board)renderBoardNode(id,n.board);
+    else content.innerHTML='<span class="oempty">运行后在此显示展示板</span>';
+    setTimeout(()=>queueAutoFitNode(id),0);
+    return;
+  }
+  const oc=document.getElementById('oc_'+id);if(!oc)return;
   const payload=getNodeDesignPayload(n);
   const layoutPrompt=payload.layoutPrompt;
   if(n.images&&n.images.length){
@@ -4449,7 +4461,20 @@ function dupeNode(id){
   },50);
 }
 function copyOut(id){const n=nodes[id];navigator.clipboard.writeText([(n.p1||''),(n.p2||'')].filter(Boolean).join('\n\n---\n\n')).then(()=>showToast('已复制'))}
-function clearOut(id){nodes[id].p1='';nodes[id].p2='';nodes[id].plan=null;nodes[id].layoutPrompt='';nodes[id].prompts=null;nodes[id].images=[];nodes[id].outExpanded=false;nodes[id].outGroupOpen=false;delete nodes[id]._streamP2;clearTimeout(p2StreamPaintTimers[id]);delete p2StreamPaintTimers[id];const oc=document.getElementById('oc_'+id);if(oc)oc.innerHTML='<span class="oempty">已清空</span>'}
+function clearOut(id){
+  const n=nodes[id];if(!n)return;
+  if(n.type==='board'){
+    n.board=null;n.running=false;n.lastError='';
+    const content=document.getElementById('board_content_'+id);
+    if(content)content.innerHTML='<span class="oempty">运行后在此显示展示板</span>';
+    updateNodeStatusBadge(id);
+    queueAutoFitNode(id);
+    return;
+  }
+  n.p1='';n.p2='';n.plan=null;n.layoutPrompt='';n.prompts=null;n.images=[];n.outExpanded=false;n.outGroupOpen=false;
+  delete n._streamP2;clearTimeout(p2StreamPaintTimers[id]);delete p2StreamPaintTimers[id];
+  const oc=document.getElementById('oc_'+id);if(oc)oc.innerHTML='<span class="oempty">已清空</span>';
+}
 function clearCanvas(){if(!confirm('确认清空？'))return;Object.keys(nodes).forEach(id=>document.getElementById(id)?.remove());nodes={};conns=[];nCounter=0;document.getElementById('connections').innerHTML=''}
 function autoLayout(){
   const ins=Object.keys(nodes).filter(id=>nodes[id].type==='input');
@@ -4597,10 +4622,19 @@ function exportMD(){
   const a=document.createElement('a');a.download='design-master-'+Date.now()+'.md';a.href=URL.createObjectURL(blob);a.click();
   setEP(100,'完成');setTimeout(closeExport,600);
 }
+function serializeNodeForExport(node){
+  const n=typeof structuredClone==='function'?structuredClone(node):JSON.parse(JSON.stringify(node));
+  if(n.files)n.files=n.files.map(f=>({name:f.name,type:f.type,size:f.size,data:f.data||''}));
+  return n;
+}
+function serializeFlowState(){
+  const exportedNodes={};
+  Object.keys(nodes).forEach(id=>{exportedNodes[id]=serializeNodeForExport(nodes[id])});
+  return {v:'4.0',exported:new Date().toISOString(),nodes:exportedNodes,conns:conns.map(c=>({...c}))};
+}
 function exportJSON(){
   setEP(40,'序列化…');
-  const en={};Object.keys(nodes).forEach(id=>{const n={...nodes[id]};if(n.files)n.files=n.files.map(f=>({name:f.name,type:f.type,size:f.size}));en[id]=n});
-  const blob=new Blob([JSON.stringify({v:'4.0',exported:new Date().toISOString(),nodes:en,conns},null,2)],{type:'application/json'});
+  const blob=new Blob([JSON.stringify(serializeFlowState(),null,2)],{type:'application/json'});
   const a=document.createElement('a');a.download='design-master-state-'+Date.now()+'.json';a.href=URL.createObjectURL(blob);a.click();
   setEP(100,'完成');setTimeout(closeExport,600);
 }
@@ -4823,8 +4857,13 @@ function nextImportedNodeId(nodesMap){
   const max=Math.max(0,...Object.keys(nodesMap).map(id=>parseInt(String(id).replace('n',''))||0));
   return 'n'+(max+1);
 }
+const SUPPORTED_IMPORT_NODE_TYPES=new Set(['input','diagnosis','thinking','translate','planning','layout','spatial','material','color','lighting','decor','board','prompt','render','output','result']);
 function ensureNodeDefaultsForImport(n){
-  if(!n||!n.type)return n;
+  if(!n||!n.type)return null;
+  if(!SUPPORTED_IMPORT_NODE_TYPES.has(n.type))return null;
+  n.id=n.id||'';
+  n.x=Number.isFinite(n.x)?n.x:0;
+  n.y=Number.isFinite(n.y)?n.y:0;
   if(n.type==='input'){
     n.files=n.files||[];n.prompt=n.prompt||'';n.collapsed=!!n.collapsed;n.w=n.w||300;n.h=n.h||220;
   }else if(n.type==='diagnosis'){
@@ -4852,7 +4891,7 @@ function ensureNodeDefaultsForImport(n){
   }else if(n.type==='prompt'){
     n.model=n.model||cfg.model;n.stylePreset=n.stylePreset||'写实';n.aspectRatio=n.aspectRatio||'4:3';n.visualMode=n.visualMode||'空间渲染';n.promptPack=n.promptPack||null;n.running=!!n.running;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||320;n.h=n.h||280;
   }else if(n.type==='render'){
-    n.dalleKey=n.dalleKey||'';n.imgModel=n.imgModel||'gemini-3.1-flash-image-preview';n.aspectRatio=n.aspectRatio||'4:3';n.imageSize=n.imageSize||'2K';n.refImages=n.refImages||[];n.images=n.images||[];n.prompts=n.prompts||{};n.editPrompt=n.editPrompt||'';n.running=!!n.running;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||360;n.h=n.h||520;
+    n.dalleKey=n.dalleKey||'';n.imgModel=n.imgModel||'gemini-3.1-flash-image-preview';n.aspectRatio=n.aspectRatio||'4:3';n.imageSize=n.imageSize||'2K';n.runStrategy=n.runStrategy||'current_only';n.refImages=n.refImages||[];n.images=n.images||[];n.prompts=n.prompts||{};n.editPrompt=n.editPrompt||'';n.sourceId=n.sourceId||null;n.running=!!n.running;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||360;n.h=n.h||520;
   }else if(n.type==='output'){
     n.p1=n.p1||'';n.p2=n.p2||'';n.plan=n.plan||null;n.layoutPrompt=n.layoutPrompt||'';n.prompts=n.prompts||null;n.images=n.images||[];n.outExpanded=!!n.outExpanded;n.outGroupOpen=!!n.outGroupOpen;n.collapsed=!!n.collapsed;n.w=n.w||380;n.h=n.h||420;
   }else if(n.type==='result'){
@@ -4864,7 +4903,8 @@ function migrateImportedState(state){
   const version=String(state?.v||'1.0');
   const migrated={v:'4.0',exported:state?.exported||new Date().toISOString(),nodes:{},conns:Array.isArray(state?.conns)?state.conns.map(c=>({...c})):[]};
   Object.entries(state?.nodes||{}).forEach(([id,node])=>{
-    migrated.nodes[id]=ensureNodeDefaultsForImport({...node,id});
+    const normalized=ensureNodeDefaultsForImport({...node,id});
+    if(normalized)migrated.nodes[id]=normalized;
   });
   const report={from:version,to:'4.0',createdPlanning:0,filteredConns:0};
 
@@ -4919,7 +4959,7 @@ function importJSON(){
     const file=e.target.files[0];if(!file)return;
     try{
       const raw=JSON.parse(await file.text());
-      if(!raw.nodes||!raw.conns){showToast('无效的存档文件');return}
+      if(!raw.nodes){showToast('无效的存档文件');return}
       const {state,report}=migrateImportedState(raw);
       Object.keys(nodes).forEach(id=>document.getElementById(id)?.remove());
       nodes={};conns=[];nCounter=0;
