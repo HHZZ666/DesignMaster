@@ -3405,13 +3405,21 @@ async function runMaterialNode(id,opts={}){
   try{
     const thinkingNode=getPlanningThinkingNode(planningNode.id);
     const translateNode=getPlanningTranslateNode(planningNode.id);
+    const spatialImagesDesc=(spatialNode?.images||[]).map((img,i)=>[
+      `图片${i+1}标签：${img?.label||''}`,
+      `图片${i+1}视图：${img?.view||''}`,
+      `图片${i+1}提示词：${img?.prompt||''}`
+    ].filter(Boolean).join('\n')).join('\n\n');
     const materialContext=[
-      `设计思维：\n${thinkingNode?.p1||''}`,
-      `概念转译：\n${translateNode?.result||''}`,
-      `平面规划：\n${planningNode.p2||''}`,
-      `空间构型：\n${spatialNode.spatialPrompt||''}`
+      '请基于以下上游完整数据，输出“材料逻辑”正文和 json_material_logic。不得泛泛而谈，必须严格引用上游空间构型、平面规划、概念与图像信息建立材料系统。',
+      `上游设计思维数据（完整结果）：\n${thinkingNode?.p1||''}`,
+      `上游概念转译数据（完整 result）：\n${translateNode?.result||''}`,
+      `上游平面规划数据（完整结果）：\n${planningNode.p2||''}`,
+      `上游空间构型数据（spatialPrompt）：\n${spatialNode?.spatialPrompt||''}`,
+      `上游空间构型图像描述（images）：\n${spatialImagesDesc||'无'}`,
+      '请确保材料名称、规格、工艺、面积占比、空间位置和空间尺度关系都能从上述上下文中找到依据。'
     ].join('\n\n---\n\n');
-    const res=await streamLLM([{role:'user',content:`请基于以下设计推演链，输出“材料逻辑”正文和 json_material_logic：\n\n${materialContext}`}],SYS_MATERIAL_LOGIC,()=>{},{
+    const res=await streamLLM([{role:'user',content:materialContext}],SYS_MATERIAL_LOGIC,()=>{},{
       model:cfg.model
     });
     n.result=res;
@@ -3446,13 +3454,17 @@ async function runColorNode(id,opts={}){
     const planningNode=getMaterialPlanningNode(materialNode.id);
     const spatialNode=getMaterialSpatialNode(materialNode.id);
     const thinkingNode=getPlanningThinkingNode(planningNode?.id||'');
+    const translateNode=getPlanningTranslateNode(planningNode?.id||'');
     const ctx=[
-      `设计思维：\n${thinkingNode?.p1||''}`,
-      `平面规划：\n${planningNode?.p2||''}`,
-      `空间构型：\n${spatialNode?.spatialPrompt||''}`,
-      `材料逻辑：\n${materialNode.result||''}`
+      '请基于以下上游完整数据，输出“色彩逻辑”正文和 json_color_logic。必须直接继承材料逻辑中的材质、冷暖、色相与空间体量关系，不得与上游矛盾。',
+      `上游设计思维数据（完整结果）：\n${thinkingNode?.p1||''}`,
+      `上游概念转译数据（完整 result）：\n${translateNode?.result||''}`,
+      `上游平面规划数据（完整结果）：\n${planningNode?.p2||''}`,
+      `上游空间构型数据（spatialPrompt）：\n${spatialNode?.spatialPrompt||''}`,
+      `上游材料逻辑数据（完整 result）：\n${materialNode.result||''}`,
+      '请明确引用上游材料逻辑中的材料名称、饰面和综合色调，建立主色/辅助色/点缀色的比例和分布。'
     ].join('\n\n---\n\n');
-    const res=await streamLLM([{role:'user',content:`请基于以下设计推演链，输出“色彩逻辑”正文和 json_color_logic：\n\n${ctx}`}],SYS_COLOR_LOGIC,()=>{},{
+    const res=await streamLLM([{role:'user',content:ctx}],SYS_COLOR_LOGIC,()=>{},{
       model:cfg.model
     });
     n.result=res;n.data=parseTaggedJSON(res,'json_color_logic');n.done=true;n.lastError='';restoreColorPreview(id);showToast('✓ 色彩逻辑完成');
@@ -3480,12 +3492,14 @@ async function runLightingNode(id,opts={}){
     const planningNode=getMaterialPlanningNode(materialNode?.id||'');
     const spatialNode=getMaterialSpatialNode(materialNode?.id||'');
     const ctx=[
-      `平面规划：\n${planningNode?.p2||''}`,
-      `空间构型：\n${spatialNode?.spatialPrompt||''}`,
-      `材料逻辑：\n${materialNode?.result||''}`,
-      `色彩逻辑：\n${colorNode.result||''}`
+      '请基于以下上游完整数据，输出“灯光逻辑”正文和 json_lighting_logic。灯具参数、色温分层、照度策略必须与材料质感和色彩分布一一对应。',
+      `上游平面规划数据（完整结果）：\n${planningNode?.p2||''}`,
+      `上游空间构型数据（spatialPrompt）：\n${spatialNode?.spatialPrompt||''}`,
+      `上游材料逻辑数据（完整 result）：\n${materialNode?.result||''}`,
+      `上游色彩逻辑数据（完整 result）：\n${colorNode.result||''}`,
+      '请显式利用上游材料的反射度、肌理、工艺，以及上游色彩的主辅点缀分布，制定环境光、重点光和氛围光系统。'
     ].join('\n\n---\n\n');
-    const res=await streamLLM([{role:'user',content:`请基于以下设计推演链，输出“灯光逻辑”正文和 json_lighting_logic：\n\n${ctx}`}],SYS_LIGHTING_LOGIC,()=>{},{
+    const res=await streamLLM([{role:'user',content:ctx}],SYS_LIGHTING_LOGIC,()=>{},{
       model:cfg.model
     });
     n.result=res;n.data=parseTaggedJSON(res,'json_lighting_logic');n.done=true;n.lastError='';restoreLightingPreview(id);showToast('✓ 灯光逻辑完成');
@@ -3513,12 +3527,14 @@ async function runDecorNode(id,opts={}){
     const materialNode=getColorMaterialNode(colorNode?.id||'');
     const spatialNode=getMaterialSpatialNode(materialNode?.id||'');
     const ctx=[
-      `空间构型：\n${spatialNode?.spatialPrompt||''}`,
-      `材料逻辑：\n${materialNode?.result||''}`,
-      `色彩逻辑：\n${colorNode?.result||''}`,
-      `灯光逻辑：\n${lightingNode.result||''}`
+      '请基于以下上游完整数据，输出“软装逻辑”正文和 json_decor_logic。软装系统必须服从空间构型围合关系，并与材料、色彩、灯光完全一致。',
+      `上游空间构型数据（spatialPrompt）：\n${spatialNode?.spatialPrompt||''}`,
+      `上游材料逻辑数据（完整 result）：\n${materialNode?.result||''}`,
+      `上游色彩逻辑数据（完整 result）：\n${colorNode?.result||''}`,
+      `上游灯光逻辑数据（完整 result）：\n${lightingNode.result||''}`,
+      '请明确说明大件家具、中小件家具、织物、陈设艺术品如何承接上游空间尺度、色彩比例与灯光焦点。'
     ].join('\n\n---\n\n');
-    const res=await streamLLM([{role:'user',content:`请基于以下设计推演链，输出“软装逻辑”正文和 json_decor_logic：\n\n${ctx}`}],SYS_DECOR_LOGIC,()=>{},{
+    const res=await streamLLM([{role:'user',content:ctx}],SYS_DECOR_LOGIC,()=>{},{
       model:cfg.model
     });
     n.result=res;n.data=parseTaggedJSON(res,'json_decor_logic');n.done=true;n.lastError='';restoreDecorPreview(id);showToast('✓ 软装逻辑完成');
@@ -5425,7 +5441,7 @@ const SYS_MATERIAL_LOGIC=`你是一位专业室内设计材料策略顾问，负
   "ceiling_strategy": "一句话",
   "accent_nodes": ["节点1","节点2"],
   "primary_materials": [
-    {"part":"地面/墙面/顶面/节点/五金","name":"材料名称","finish":"饰面工艺","tone":"综合色调","reason":"对应概念原因"}
+    {"part":"地面/墙面/顶面/固定家具/活动家具/节点/五金","name":"具体材料品名","spec":"规格参数","finish":"表面处理工艺","tone":"综合色调","area_ratio":"占比数值或区间","texture_relation":"与相邻材料的肌理对比/协调逻辑","reason":"对应概念原因"}
   ],
   "render_material_prompt": "可直接给后续渲染节点使用的中文材料策略摘要，120字以内"
 }
@@ -5433,6 +5449,12 @@ const SYS_MATERIAL_LOGIC=`你是一位专业室内设计材料策略顾问，负
 要求：
 - 重点强调材料层次、触感、反射度、冷暖和细部收口
 - 必须和上游概念形成、空间构型保持一致
+- 材料选择必须有具体品名、规格参数、表面处理工艺，不得只写“石材”“木材”等笼统类别
+- 每种材料必须注明适用空间位置，至少覆盖地面/墙面/顶面/固定家具/活动家具中的实际归属
+- 材料之间必须说明肌理对比和协调逻辑，例如大面积哑光配局部高光、温暖木质配冷感石材
+- 必须输出材料面积占比估算，主要材料占比大于 30%，次要材料 10%-30%，点缀材料小于 10%
+- 材料选择必须与上游空间构型的体量关系一致，大面积空间优先大规格材料，小尺度空间优先精致细部材料
+- 正文必须写清每类材料为什么适合对应空间位置，以及与空间围合、尺度、光线的关系
 - 不要输出任何 JSON 之外的额外代码块
 - render_material_prompt 必须适合直接并入渲染提示词`;
 
@@ -5452,7 +5474,7 @@ const SYS_COLOR_LOGIC=`你是一位专业室内设计色彩策略顾问，负责
 {
   "color_concept":"6-12字色彩母题",
   "palette":[
-    {"name":"颜色名","hex":"#XXXXXX","role":"主色/辅助色/点缀色","usage":"应用位置"}
+    {"name":"颜色名","hex":"#XXXXXX","role":"主色/辅助色/点缀色","ratio":"占比","usage":"应用位置","material_link":"对应材料/饰面","brightness_saturation":"明度与纯度说明"}
   ],
   "zoning_color_strategy":"一句话",
   "contrast_strategy":"一句话",
@@ -5462,6 +5484,11 @@ const SYS_COLOR_LOGIC=`你是一位专业室内设计色彩策略顾问，负责
 要求：
 - palette 输出 4-6 个颜色
 - 必须和材料逻辑、空间构型一致
+- 必须明确区分主色占比大于 50%、辅助色占比 20%-40%、点缀色小于 10%，并注明每种颜色的 HEX 值或色号
+- 色彩必须与材料逻辑的色相一致，不得与上游材料名称、饰面、冷暖倾向相矛盾
+- 必须说明色彩的空间分布策略，例如主色用于墙面和顶面、辅助色用于家具、点缀色用于艺术品或织物
+- 必须说明明度和纯度梯度，例如主色低饱和、辅助色中等饱和、点缀色高饱和
+- 正文必须明确引用材料逻辑中至少 2-3 个关键材料作为色彩依据
 - render_color_prompt 必须适合直接用于图像渲染`;
 
 const SYS_LIGHTING_LOGIC=`你是一位专业室内设计灯光策略顾问，负责基于“色彩逻辑 + 材料逻辑 + 空间构型”建立灯光逻辑。
@@ -5481,15 +5508,21 @@ const SYS_LIGHTING_LOGIC=`你是一位专业室内设计灯光策略顾问，负
   "lighting_concept":"6-12字灯光母题",
   "ambient_strategy":"一句话",
   "accent_strategy":"一句话",
+  "decorative_strategy":"一句话",
   "focal_points":["焦点1","焦点2"],
   "fixture_logic":[
-    {"space":"空间","type":"灯具类型","purpose":"用途","tone":"冷暖倾向"}
+    {"layer":"ambient/accent/decorative","space":"空间","type":"灯具类型","purpose":"用途","cct_k":"色温K","cri":"CRI","lumens":"光通量lm","mounting":"安装方式","lux_target":"目标照度","material_relation":"与材料质感关系"}
   ],
   "render_light_prompt":"可直接并入后续渲染提示词的中文灯光摘要，120字以内"
 }
 
 要求：
 - 强调明暗层次、重点空间、光的方向性和冷暖关系
+- 必须明确区分基础照明 ambient、重点照明 accent、氛围照明 decorative 三个层次
+- 每种灯具必须注明具体型号参数，至少包含色温(K)、显色指数(CRI)、光通量(lm)、安装方式
+- 灯光色温必须具有层次倾向：基础照明以 4000K 中性白为基准，重点照明以 3000K 暖白为基准，氛围照明以 2700K 暖黄为基准；可微调但必须说明原因
+- 必须说明灯光与材料质感的关系，例如高光面材优先间接照明避免眩光，哑光面材需要较高照度展现肌理
+- 必须有照度分配说明，至少覆盖客厅 300-500lx、卧室 150-300lx、厨房 500-750lx 等对应空间
 - render_light_prompt 必须适合直接用于图像渲染`;
 
 const SYS_DECOR_LOGIC=`你是一位专业室内设计软装顾问，负责基于“灯光逻辑 + 色彩逻辑 + 材料逻辑 + 空间构型”建立软装逻辑。
@@ -5498,11 +5531,12 @@ const SYS_DECOR_LOGIC=`你是一位专业室内设计软装顾问，负责基于
 1. 中文正文，结构：
 ## 软装逻辑
 ### 1. 软装总策略
-### 2. 家具系统
-### 3. 艺术品与陈设
-### 4. 织物与地毯
-### 5. 绿植与配件
-### 6. 与概念路径的对应关系
+### 2. 大件家具
+### 3. 中小件家具
+### 4. 织物系统
+### 5. 陈设艺术品
+### 6. 绿植与配件
+### 7. 与概念路径的对应关系
 
 2. 然后输出 \`\`\`json_decor_logic 代码块：
 {
@@ -5511,13 +5545,19 @@ const SYS_DECOR_LOGIC=`你是一位专业室内设计软装顾问，负责基于
   "art_strategy":"一句话",
   "textile_strategy":"一句话",
   "decor_items":[
-    {"category":"家具/艺术品/织物/绿植/配件","name":"名称","role":"作用","tone":"风格/色调"}
+    {"category":"大件家具/中小件家具/织物/陈设艺术品/绿植/配件","name":"名称","brand_or_style":"品牌或风格参考","material":"材质","size_range":"尺寸范围","space":"适用空间","role":"作用","tone":"风格/色调"}
   ],
   "render_decor_prompt":"可直接并入后续渲染提示词的中文软装摘要，120字以内"
 }
 
 要求：
 - 强调陈设秩序、尺度关系、视觉焦点与氛围完成度
+- 软装必须分四个核心层级输出：大件家具、中小件家具、织物、陈设艺术品
+- 每件家具必须注明品牌或风格参考、材质、尺寸范围、适用空间
+- 织物和陈设必须与色彩逻辑一致，例如点缀色应明确落在靠垫、窗帘、地毯或艺术品上
+- 必须说明软装与空间尺度的比例关系，例如层高、吊灯垂悬高度、沙发长度与围合尺度的关系
+- 必须保持与上游空间构型的围合关系一致，例如 L 型沙发围合电视墙、餐桌对位主灯、床体对位背景墙
+- 正文中必须解释软装如何承接上游材料、色彩、灯光的结果，而不是孤立列清单
 - render_decor_prompt 必须适合直接用于图像渲染`;
 
 function summarizeRenderContextText(text,maxLen=500){
