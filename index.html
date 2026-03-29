@@ -66,10 +66,17 @@ header{display:flex;align-items:center;padding:0 14px;gap:9px;background:var(--s
 .resize-edge.bottom{left:12px;bottom:-2px;width:calc(100% - 24px);height:10px;cursor:ns-resize}
 .mini-note{font-size:9px;color:var(--td);line-height:1.6;margin-top:6px}
 .nbadge{height:18px;padding:0 7px;border:1px solid var(--b1);border-radius:10px;font-size:9px;color:var(--tm);display:flex;align-items:center;white-space:nowrap;flex-shrink:0}
+.nbadge.unconnected{border-color:rgba(90,84,72,.55);color:var(--td)}
+.nbadge.pending{border-color:rgba(106,158,200,.45);color:var(--blue)}
+.nbadge.running{border-color:rgba(200,169,110,.45);color:var(--gold);gap:5px}
+.nbadge.done{border-color:rgba(106,152,112,.45);color:var(--green)}
+.nbadge.error{border-color:rgba(200,122,122,.45);color:var(--red)}
 .nbadge.ok{border-color:rgba(106,152,112,.45);color:var(--green)}
 .nbadge.warn{border-color:rgba(200,169,110,.45);color:var(--gold)}
 .nbadge.err{border-color:rgba(200,122,122,.45);color:var(--red)}
 .nbadge.run{border-color:rgba(106,158,200,.45);color:var(--blue)}
+.nbadge-spin{width:8px;height:8px;border:1.5px solid currentColor;border-top-color:transparent;border-radius:50%;animation:nbSpin .7s linear infinite;flex-shrink:0}
+@keyframes nbSpin{to{transform:rotate(360deg)}}
 .port{position:absolute;width:10px;height:10px;border-radius:50%;border:2px solid var(--b3);background:var(--s1);cursor:crosshair;transition:all .12s;z-index:5}
 .port:hover{border-color:var(--gold);background:var(--gold)}
 .port.connected{border-color:var(--green);background:rgba(106,152,112,.22)}
@@ -1086,6 +1093,63 @@ function togglePanel(id,ensureOpen=false){
 }
 function toggleRH(){document.getElementById('rhPanel').classList.toggle('open')}
 
+const NODE_TYPE_LABELS={
+  input:'输入',
+  diagnosis:'问题识别',
+  thinking:'概念形成',
+  translate:'概念转译',
+  planning:'平面规划',
+  layout:'平面布局图生成',
+  spatial:'空间构型生成',
+  material:'材料逻辑',
+  color:'色彩逻辑',
+  lighting:'灯光逻辑',
+  decor:'软装逻辑',
+  prompt:'视觉转化',
+  render:'渲染',
+  board:'物料软装展示板',
+  output:'输出',
+  result:'结果'
+};
+
+const NODE_STATUS_META={
+  unconnected:{label:'未连接',cls:'unconnected'},
+  pending:{label:'待运行',cls:'pending'},
+  running:{label:'运行中',cls:'running'},
+  done:{label:'已完成',cls:'done'},
+  error:{label:'失败',cls:'error'}
+};
+
+function hasUpstreamConnection(nodeId){
+  return !!conns.find(c=>c.to===nodeId&&nodes[c.from]);
+}
+
+function getErrorText(err){
+  return String(err?.message||err||'未知错误').trim()||'未知错误';
+}
+
+function getNodeFailureStage(err){
+  const msg=getErrorText(err).toLowerCase();
+  if(msg.includes('json')||msg.includes('parse')||msg.includes('unexpected token'))return 'JSON解析';
+  if(msg.includes('image')||msg.includes('图像')||msg.includes('图片'))return '图像生成';
+  if(msg.includes('timeout')||msg.includes('timed out')||msg.includes('超时'))return '请求超时';
+  if(msg.includes('api')||msg.includes('fetch')||msg.includes('http')||msg.includes('network')||/\b(400|401|403|404|429|500|502|503|504)\b/.test(msg))return 'API调用';
+  return '运行处理';
+}
+
+function formatNodeRunError(nodeType,err){
+  const label=NODE_TYPE_LABELS[nodeType]||nodeType||'节点';
+  const stage=getNodeFailureStage(err);
+  const detail=getErrorText(err);
+  return {
+    label,
+    stage,
+    detail,
+    full:`${label}失败（${stage}）：${detail}`,
+    short:`${label}失败（${stage}）：${detail.slice(0,40)}`
+  };
+}
+
 /* ── NODE FACTORY ── */
 function mkId(){return 'n'+(++nCounter)}
 function addInputNode(x,y){
@@ -1097,25 +1161,25 @@ function addInputNode(x,y){
 function addDiagnosisNode(x,y){
   const id=mkId();
   const w=document.getElementById('canvasWrap');
-  nodes[id]={id,type:'diagnosis',x:x!=null?x:(w.clientWidth/2-tf.x)/tf.s+120,y:y!=null?y:(w.clientHeight/2-tf.y)/tf.s-100,model:cfg.model||'claude-sonnet-4-20250514',result:'',data:null,done:false,lastError:'',collapsed:false,w:300,h:190};
+  nodes[id]={id,type:'diagnosis',x:x!=null?x:(w.clientWidth/2-tf.x)/tf.s+120,y:y!=null?y:(w.clientHeight/2-tf.y)/tf.s-100,model:cfg.model||'claude-sonnet-4-20250514',result:'',data:null,done:false,running:false,lastError:'',collapsed:false,w:300,h:190};
   renderNode(id);return id;
 }
 function addThinkingNode(x,y){
   const id=mkId();
   const w=document.getElementById('canvasWrap');
-  nodes[id]={id,type:'thinking',x:x!=null?x:(w.clientWidth/2-tf.x)/tf.s+120,y:y!=null?y:(w.clientHeight/2-tf.y)/tf.s-100,master:'',model:cfg.model||'claude-sonnet-4-20250514',p1Hist:[],p1:'',conceptData:null,p1Done:false,thinkingExpanded:false,collapsed:false,w:300,h:190};
+  nodes[id]={id,type:'thinking',x:x!=null?x:(w.clientWidth/2-tf.x)/tf.s+120,y:y!=null?y:(w.clientHeight/2-tf.y)/tf.s-100,master:'',model:cfg.model||'claude-sonnet-4-20250514',p1Hist:[],p1:'',conceptData:null,p1Done:false,running:false,lastError:'',thinkingExpanded:false,collapsed:false,w:300,h:190};
   renderNode(id);return id;
 }
 function addTranslateNode(x,y){
   const id=mkId();
   const w=document.getElementById('canvasWrap');
-  nodes[id]={id,type:'translate',x:x!=null?x:(w.clientWidth/2-tf.x)/tf.s+420,y:y!=null?y:(w.clientHeight/2-tf.y)/tf.s-100,model:cfg.model||'claude-sonnet-4-20250514',result:'',data:null,done:false,lastError:'',collapsed:false,w:320,h:220};
+  nodes[id]={id,type:'translate',x:x!=null?x:(w.clientWidth/2-tf.x)/tf.s+420,y:y!=null?y:(w.clientHeight/2-tf.y)/tf.s-100,model:cfg.model||'claude-sonnet-4-20250514',result:'',data:null,done:false,running:false,lastError:'',collapsed:false,w:320,h:220};
   renderNode(id);return id;
 }
 function addPlanningNode(x,y){
   const id=mkId();
   const w=document.getElementById('canvasWrap');
-  nodes[id]={id,type:'planning',x:x!=null?x:(w.clientWidth/2-tf.x)/tf.s+420,y:y!=null?y:(w.clientHeight/2-tf.y)/tf.s-100,model:cfg.model||'claude-sonnet-4-20250514',boundaryMode:'auto',p2:'',plan:null,p2Done:false,collapsed:false,w:300,h:180};
+  nodes[id]={id,type:'planning',x:x!=null?x:(w.clientWidth/2-tf.x)/tf.s+420,y:y!=null?y:(w.clientHeight/2-tf.y)/tf.s-100,model:cfg.model||'claude-sonnet-4-20250514',boundaryMode:'auto',p2:'',plan:null,p2Done:false,running:false,lastError:'',collapsed:false,w:300,h:180};
   renderNode(id);return id;
 }
 function addLayoutNode(x,y){
@@ -1136,34 +1200,34 @@ function addMaterialNode(x,y){
   const id=mkId();
   const w=document.getElementById('canvasWrap');
   nodes[id]={id,type:'material',x:x!=null?x:(w.clientWidth/2-tf.x)/tf.s+980,y:y!=null?y:(w.clientHeight/2-tf.y)/tf.s-100,
-    model:cfg.model||'claude-sonnet-4-20250514',result:'',data:null,done:false,lastError:'',collapsed:false,w:340,h:320};
+    model:cfg.model||'claude-sonnet-4-20250514',result:'',data:null,done:false,running:false,lastError:'',collapsed:false,w:340,h:320};
   renderNode(id);return id;
 }
 function addColorNode(x,y){
   const id=mkId();
   const w=document.getElementById('canvasWrap');
   nodes[id]={id,type:'color',x:x!=null?x:(w.clientWidth/2-tf.x)/tf.s+1140,y:y!=null?y:(w.clientHeight/2-tf.y)/tf.s-100,
-    model:cfg.model||'claude-sonnet-4-20250514',result:'',data:null,done:false,lastError:'',collapsed:false,w:340,h:320};
+    model:cfg.model||'claude-sonnet-4-20250514',result:'',data:null,done:false,running:false,lastError:'',collapsed:false,w:340,h:320};
   renderNode(id);return id;
 }
 function addLightingNode(x,y){
   const id=mkId();
   const w=document.getElementById('canvasWrap');
   nodes[id]={id,type:'lighting',x:x!=null?x:(w.clientWidth/2-tf.x)/tf.s+1300,y:y!=null?y:(w.clientHeight/2-tf.y)/tf.s-100,
-    model:cfg.model||'claude-sonnet-4-20250514',result:'',data:null,done:false,lastError:'',collapsed:false,w:340,h:320};
+    model:cfg.model||'claude-sonnet-4-20250514',result:'',data:null,done:false,running:false,lastError:'',collapsed:false,w:340,h:320};
   renderNode(id);return id;
 }
 function addDecorNode(x,y){
   const id=mkId();
   const w=document.getElementById('canvasWrap');
   nodes[id]={id,type:'decor',x:x!=null?x:(w.clientWidth/2-tf.x)/tf.s+1460,y:y!=null?y:(w.clientHeight/2-tf.y)/tf.s-100,
-    model:cfg.model||'claude-sonnet-4-20250514',result:'',data:null,done:false,lastError:'',collapsed:false,w:340,h:320};
+    model:cfg.model||'claude-sonnet-4-20250514',result:'',data:null,done:false,running:false,lastError:'',collapsed:false,w:340,h:320};
   renderNode(id);return id;
 }
 function addPromptNode(x,y){
   const id=mkId();
   const w=document.getElementById('canvasWrap');
-  nodes[id]={id,type:'prompt',x:x!=null?x:(w.clientWidth/2-tf.x)/tf.s+720,y:y!=null?y:(w.clientHeight/2-tf.y)/tf.s-100,stylePreset:'写实',aspectRatio:'4:3',visualMode:'空间渲染',model:cfg.model||'',promptPack:null,collapsed:false,w:320,h:280};
+  nodes[id]={id,type:'prompt',x:x!=null?x:(w.clientWidth/2-tf.x)/tf.s+720,y:y!=null?y:(w.clientHeight/2-tf.y)/tf.s-100,stylePreset:'写实',aspectRatio:'4:3',visualMode:'空间渲染',model:cfg.model||'',promptPack:null,running:false,lastError:'',collapsed:false,w:320,h:280};
   renderNode(id);return id;
 }
 function addOutputNode(x,y){
@@ -1198,7 +1262,7 @@ function addRenderNode(x,y){
   const id=mkId();
   const w=document.getElementById('canvasWrap');
   nodes[id]={id,type:'render',x:x!=null?x:(w.clientWidth/2-tf.x)/tf.s+420,y:y!=null?y:(w.clientHeight/2-tf.y)/tf.s-100,
-    dalleKey:'',imgModel:'gemini-3.1-flash-image-preview',aspectRatio:'4:3',imageSize:'2K',runStrategy:'current_only',refImages:[],images:[],prompts:{},editPrompt:'',sourceId:null,running:false,collapsed:false,w:360,h:520};
+    dalleKey:'',imgModel:'gemini-3.1-flash-image-preview',aspectRatio:'4:3',imageSize:'2K',runStrategy:'current_only',refImages:[],images:[],prompts:{},editPrompt:'',sourceId:null,running:false,lastError:'',collapsed:false,w:360,h:520};
   renderNode(id);return id;
 }
 function addBoardNode(x,y){
@@ -2051,121 +2115,48 @@ function finishSelectionBox(){
 }
 
 function getNodeStatusMeta(id){
-  const n=nodes[id];if(!n)return{label:'未知',cls:'warn'};
-  if(n.running)return{label:'运行中',cls:'run'};
-  if(n.type==='planning'){
-    if(n.lastError)return{label:'失败',cls:'err'};
-    if(!getPlanningTranslateNode(id))return{label:'未连接',cls:'err'};
-    if(!getPlanningTranslateNode(id)?.done)return{label:'待转译',cls:'warn'};
-    if(n.p2Done)return{label:'已完成',cls:'ok'};
-    return{label:'待运行',cls:'warn'};
-  }
-  if(n.type==='diagnosis'){
-    if(n.lastError)return{label:'失败',cls:'err'};
-    if(!getDiagnosisInputNode(id))return{label:'未连接',cls:'err'};
-    if(n.done)return{label:'已完成',cls:'ok'};
-    return{label:'待运行',cls:'warn'};
+  const status=getNodeStatus(id);
+  return NODE_STATUS_META[status]||{label:'未知',cls:'pending'};
+}
+function getNodeStatus(node){
+  const n=typeof node==='string'?nodes[node]:node;
+  if(!n)return 'pending';
+  if(n.type==='input')return 'done';
+  if(!hasUpstreamConnection(n.id))return 'unconnected';
+  if(n.running)return 'running';
+  if(n.lastError)return 'error';
+  if(n.type==='diagnosis'||n.type==='translate'||n.type==='material'||n.type==='color'||n.type==='lighting'||n.type==='decor'){
+    return n.done?'done':'pending';
   }
   if(n.type==='thinking'){
-    if(n.lastError)return{label:'失败',cls:'err'};
-    if(!getConceptDiagnosisNode(id)&&!getThinkingInputNode(id))return{label:'未连接',cls:'err'};
-    if(getConceptDiagnosisNode(id)&&!getConceptDiagnosisNode(id)?.done)return{label:'待识别',cls:'warn'};
-    if(n.p1Done)return{label:'已完成',cls:'ok'};
-    return{label:'待运行',cls:'warn'};
+    return n.p1Done?'done':'pending';
   }
-  if(n.type==='translate'){
-    if(n.lastError)return{label:'失败',cls:'err'};
-    if(!getTranslateConceptNode(id))return{label:'未连接',cls:'err'};
-    if(!getTranslateConceptNode(id)?.p1Done)return{label:'待概念',cls:'warn'};
-    if(n.done)return{label:'已完成',cls:'ok'};
-    return{label:'待运行',cls:'warn'};
+  if(n.type==='planning'){
+    return n.p2Done?'done':'pending';
+  }
+  if(n.type==='layout'||n.type==='spatial'||n.type==='render'){
+    return n.images?.length?'done':'pending';
   }
   if(n.type==='prompt'){
-    if(n.lastError)return{label:'失败',cls:'err'};
-    if(!getPromptPlanningNode(id))return{label:'未连接',cls:'err'};
-    if(!getPromptPlanningNode(id)?.p2Done)return{label:'待P2',cls:'warn'};
-    if(n.promptPack)return{label:'已完成',cls:'ok'};
-    return{label:'待转化',cls:'warn'};
-  }
-  if(n.type==='render'){
-    if(n.lastError)return{label:'失败',cls:'err'};
-  if(!(getRenderPromptNode(id)||getRenderInputNode(id)||getRenderSpatialNode(id)||getRenderMaterialNode(id)||getUpstreamNode(id,'decor')||conns.find(c=>c.to===id&&['output','result','spatial'].includes(nodes[c.from]?.type))))return{label:'未连接',cls:'err'};
-    if(!(n.dalleKey||cfg.imgApiKey||cfg.apiKey))return{label:'待Key',cls:'warn'};
-    if(n.images?.length)return{label:'已完成',cls:'ok'};
-    return{label:'待生成',cls:'warn'};
-  }
-  if(n.type==='layout'){
-    if(n.lastError)return{label:'失败',cls:'err'};
-    const planningNode=getLayoutPlanningNode(id);
-    if(!planningNode)return{label:'未连接',cls:'err'};
-    if(!planningNode.p2Done)return{label:'待P2',cls:'warn'};
-    if(n.images?.length)return{label:'已完成',cls:'ok'};
-    return{label:'待生成',cls:'warn'};
-  }
-  if(n.type==='spatial'){
-    if(n.lastError)return{label:'失败',cls:'err'};
-    const layoutNode=getSpatialLayoutNode(id);
-    if(!layoutNode)return{label:'未连接',cls:'err'};
-    if(!(layoutNode.images&&layoutNode.images.length))return{label:'待布局图',cls:'warn'};
-    if(n.images?.length)return{label:'已完成',cls:'ok'};
-    return{label:'待生成',cls:'warn'};
-  }
-  if(n.type==='material'){
-    if(n.lastError)return{label:'失败',cls:'err'};
-    const spatialNode=getMaterialSpatialNode(id);
-    if(!spatialNode)return{label:'未连接',cls:'err'};
-    if(!(spatialNode.images&&spatialNode.images.length))return{label:'待构型',cls:'warn'};
-    if(n.done)return{label:'已完成',cls:'ok'};
-    return{label:'待运行',cls:'warn'};
-  }
-  if(n.type==='color'){
-    if(n.lastError)return{label:'失败',cls:'err'};
-    const materialNode=getColorMaterialNode(id);
-    if(!materialNode)return{label:'未连接',cls:'err'};
-    if(!materialNode.done)return{label:'待材料',cls:'warn'};
-    if(n.done)return{label:'已完成',cls:'ok'};
-    return{label:'待运行',cls:'warn'};
-  }
-  if(n.type==='lighting'){
-    if(n.lastError)return{label:'失败',cls:'err'};
-    const colorNode=getLightingColorNode(id);
-    if(!colorNode)return{label:'未连接',cls:'err'};
-    if(!colorNode.done)return{label:'待色彩',cls:'warn'};
-    if(n.done)return{label:'已完成',cls:'ok'};
-    return{label:'待运行',cls:'warn'};
-  }
-  if(n.type==='decor'){
-    if(n.lastError)return{label:'失败',cls:'err'};
-    const lightingNode=getDecorLightingNode(id);
-    if(!lightingNode)return{label:'未连接',cls:'err'};
-    if(!lightingNode.done)return{label:'待灯光',cls:'warn'};
-    if(n.done)return{label:'已完成',cls:'ok'};
-    return{label:'待运行',cls:'warn'};
+    return n.promptPack?'done':'pending';
   }
   if(n.type==='board'){
-    if(n.lastError)return{label:'失败',cls:'err'};
-    const renderNode=getBoardRenderNode(id);
-    if(!renderNode)return{label:'未连接',cls:'err'};
-    if(!(renderNode.images&&renderNode.images.length))return{label:'待渲染',cls:'warn'};
-    if(n.board)return{label:'已完成',cls:'ok'};
-    return{label:'待运行',cls:'warn'};
+    return n.board?'done':'pending';
   }
-  if(n.type==='result'){
-    const planningNode=getResultPlanningNode(id);
-    if(!planningNode)return{label:'未连接',cls:'err'};
-    if(n.kind==='logic')return (n.p1||n.p2)?{label:'已完成',cls:'ok'}:{label:'待逻辑',cls:'warn'};
-    if(n.kind==='thinking')return n.p1?{label:'已完成',cls:'ok'}:{label:'待P1',cls:'warn'};
-    if(n.kind==='planning')return n.p2?{label:'已完成',cls:'ok'}:{label:'待P2',cls:'warn'};
-    return n.plan?{label:'已完成',cls:'ok'}:{label:'待图',cls:'warn'};
+  if(n.type==='output'||n.type==='result'){
+    return n.p2?'done':'pending';
   }
-  return{label:'',cls:'warn'};
+  return 'pending';
 }
 function statusBadgeText(id){return getNodeStatusMeta(id).label}
 function updateNodeStatusBadge(id){
   const el=document.getElementById('ns_'+id);if(!el)return;
+  const n=nodes[id];
   const meta=getNodeStatusMeta(id);
   el.className='nbadge '+meta.cls;
-  el.textContent=meta.label;
+  if(meta.cls==='running')el.innerHTML=`<span class="nbadge-spin"></span><span>${meta.label}</span>`;
+  else el.textContent=meta.label;
+  el.title=meta.cls==='error'&&n?.lastError?String(n.lastError):'';
 }
 
 function restoreOut(id){
@@ -3221,10 +3212,11 @@ async function runDiagnosis(id){
     });
     n.result=res;n.data=parseTaggedJSON(res,'json_diag');n.done=true;n.lastError='';restoreDiagnosisPreview(id);showToast('✓ 问题识别完成');
   }catch(err){
-    n.lastError=err.message||String(err);
+    const info=formatNodeRunError('diagnosis',err);
+    n.lastError=info.full;
     const box=document.getElementById('diagnosis_preview_'+id);
-    if(box)box.innerHTML=`<span style="color:var(--red)">问题识别失败：${escH(n.lastError)}</span>`;
-    showToast('问题识别失败：'+n.lastError.slice(0,40));
+    if(box)box.innerHTML=`<span style="color:var(--red)">${escH(info.full)}</span>`;
+    showToast(info.short);
   }
   n.running=false;setRunBtns(id,'diagnosis','idle');updateNodeStatusBadge(id);
 }
@@ -3250,6 +3242,9 @@ async function runP1(id){
   inputNode.prompt=prompt;
   if(!prompt.trim()){showToast('请先输入项目描述');return}
   if(!cfg.apiKey){showToast('请先配置 API Key');togglePanel('settingsPanel',true);return}
+  n.running=true;
+  n.lastError='';
+  updateNodeStatusBadge(id);
   setRunBtns(id,'p1','running');
   document.getElementById(id)?.classList.add('running');
   const files=inputNode.files||[];
@@ -3270,19 +3265,24 @@ async function runP1(id){
     n.p1Done=true;
     n.p1=res;
     n.conceptData=parseTaggedJSON(res,'json_concept');
+    n.lastError='';
     restoreThinkingPreview(id);
     setRunBtns(id,'p1','done');
     saveRHEntry(prompt,master,res,'Phase 1');
     showToast('✓ 概念形成完成，可继续概念转译');
   }catch(err){
-    const analysis=await analyzeRuntimeFailure('phase1',err.message);
+    const info=formatNodeRunError('thinking',err);
+    n.lastError=info.full;
+    const analysis=await analyzeRuntimeFailure('phase1',getErrorText(err));
     const extra=analysis?`<br><span style="color:var(--tm)">日志分析：${escH(analysis)}</span>`:'';
     const existing=document.getElementById('thinking_preview_'+id);
-    if(existing)existing.innerHTML=`<span style="color:var(--red)">Phase 1 失败：${escH(err.message)}</span>${extra}`;
-    showToast('Phase 1 失败：'+err.message+(analysis?' · 已生成诊断建议':''));
+    if(existing)existing.innerHTML=`<span style="color:var(--red)">${escH(info.full)}</span>${extra}`;
+    showToast(info.short+(analysis?' · 已生成诊断建议':''));
     setRunBtns(id,'p1','idle');
   }
+  n.running=false;
   document.getElementById(id)?.classList.remove('running');
+  updateNodeStatusBadge(id);
 }
 
 async function runTranslate(id){
@@ -3298,10 +3298,11 @@ async function runTranslate(id){
     });
     n.result=res;n.data=parseTaggedJSON(res,'json_translate');n.done=true;n.lastError='';restoreTranslatePreview(id);showToast('✓ 概念转译完成');
   }catch(err){
-    n.lastError=err.message||String(err);
+    const info=formatNodeRunError('translate',err);
+    n.lastError=info.full;
     const box=document.getElementById('translate_preview_'+id);
-    if(box)box.innerHTML=`<span style="color:var(--red)">概念转译失败：${escH(n.lastError)}</span>`;
-    showToast('概念转译失败：'+n.lastError.slice(0,40));
+    if(box)box.innerHTML=`<span style="color:var(--red)">${escH(info.full)}</span>`;
+    showToast(info.short);
   }
   n.running=false;setRunBtns(id,'translate','idle');updateNodeStatusBadge(id);
 }
@@ -3333,13 +3334,15 @@ async function runMaterialNode(id,opts={}){
     n.result=res;
     n.data=parseTaggedJSON(res,'json_material_logic');
     n.done=true;
+    n.lastError='';
     restoreMaterialPreview(id);
     showToast('✓ 材料逻辑完成');
   }catch(err){
-    n.lastError=err.message||String(err);
+    const info=formatNodeRunError('material',err);
+    n.lastError=info.full;
     const box=document.getElementById('material_preview_'+id);
-    if(box)box.innerHTML=`<span style="color:var(--red)">材料逻辑失败：${escH(n.lastError)}</span>`;
-    showToast('材料逻辑失败：'+String(n.lastError).slice(0,40));
+    if(box)box.innerHTML=`<span style="color:var(--red)">${escH(info.full)}</span>`;
+    showToast(info.short);
   }
   n.running=false;
   if(btn){btn.disabled=false;btn.textContent='▶ 材料逻辑'}
@@ -3369,11 +3372,12 @@ async function runColorNode(id,opts={}){
     const res=await streamLLM([{role:'user',content:`请基于以下设计推演链，输出“色彩逻辑”正文和 json_color_logic：\n\n${ctx}`}],SYS_COLOR_LOGIC,()=>{},{
       model:cfg.model
     });
-    n.result=res;n.data=parseTaggedJSON(res,'json_color_logic');n.done=true;restoreColorPreview(id);showToast('✓ 色彩逻辑完成');
+    n.result=res;n.data=parseTaggedJSON(res,'json_color_logic');n.done=true;n.lastError='';restoreColorPreview(id);showToast('✓ 色彩逻辑完成');
   }catch(err){
-    n.lastError=err.message||String(err);
-    const box=document.getElementById('color_preview_'+id);if(box)box.innerHTML=`<span style="color:var(--red)">色彩逻辑失败：${escH(n.lastError)}</span>`;
-    showToast('色彩逻辑失败：'+String(n.lastError).slice(0,40));
+    const info=formatNodeRunError('color',err);
+    n.lastError=info.full;
+    const box=document.getElementById('color_preview_'+id);if(box)box.innerHTML=`<span style="color:var(--red)">${escH(info.full)}</span>`;
+    showToast(info.short);
   }
   n.running=false;if(btn){btn.disabled=false;btn.textContent='▶ 色彩逻辑'}updateNodeStatusBadge(id);
 }
@@ -3401,11 +3405,12 @@ async function runLightingNode(id,opts={}){
     const res=await streamLLM([{role:'user',content:`请基于以下设计推演链，输出“灯光逻辑”正文和 json_lighting_logic：\n\n${ctx}`}],SYS_LIGHTING_LOGIC,()=>{},{
       model:cfg.model
     });
-    n.result=res;n.data=parseTaggedJSON(res,'json_lighting_logic');n.done=true;restoreLightingPreview(id);showToast('✓ 灯光逻辑完成');
+    n.result=res;n.data=parseTaggedJSON(res,'json_lighting_logic');n.done=true;n.lastError='';restoreLightingPreview(id);showToast('✓ 灯光逻辑完成');
   }catch(err){
-    n.lastError=err.message||String(err);
-    const box=document.getElementById('lighting_preview_'+id);if(box)box.innerHTML=`<span style="color:var(--red)">灯光逻辑失败：${escH(n.lastError)}</span>`;
-    showToast('灯光逻辑失败：'+String(n.lastError).slice(0,40));
+    const info=formatNodeRunError('lighting',err);
+    n.lastError=info.full;
+    const box=document.getElementById('lighting_preview_'+id);if(box)box.innerHTML=`<span style="color:var(--red)">${escH(info.full)}</span>`;
+    showToast(info.short);
   }
   n.running=false;if(btn){btn.disabled=false;btn.textContent='▶ 灯光逻辑'}updateNodeStatusBadge(id);
 }
@@ -3433,11 +3438,12 @@ async function runDecorNode(id,opts={}){
     const res=await streamLLM([{role:'user',content:`请基于以下设计推演链，输出“软装逻辑”正文和 json_decor_logic：\n\n${ctx}`}],SYS_DECOR_LOGIC,()=>{},{
       model:cfg.model
     });
-    n.result=res;n.data=parseTaggedJSON(res,'json_decor_logic');n.done=true;restoreDecorPreview(id);showToast('✓ 软装逻辑完成');
+    n.result=res;n.data=parseTaggedJSON(res,'json_decor_logic');n.done=true;n.lastError='';restoreDecorPreview(id);showToast('✓ 软装逻辑完成');
   }catch(err){
-    n.lastError=err.message||String(err);
-    const box=document.getElementById('decor_preview_'+id);if(box)box.innerHTML=`<span style="color:var(--red)">软装逻辑失败：${escH(n.lastError)}</span>`;
-    showToast('软装逻辑失败：'+String(n.lastError).slice(0,40));
+    const info=formatNodeRunError('decor',err);
+    n.lastError=info.full;
+    const box=document.getElementById('decor_preview_'+id);if(box)box.innerHTML=`<span style="color:var(--red)">${escH(info.full)}</span>`;
+    showToast(info.short);
   }
   n.running=false;if(btn){btn.disabled=false;btn.textContent='▶ 软装逻辑'}updateNodeStatusBadge(id);
 }
@@ -3461,6 +3467,7 @@ async function runP2(id){
   const prompt=inputNode.prompt||document.getElementById('ta_'+inputNode.id)?.value||'';
   const master=thinkingNode.master||'';
   if(!cfg.apiKey){showToast('请先配置 API Key');togglePanel('settingsPanel',true);return}
+  n.running=true;
   n.lastError='';
   setRunBtns(id,'p2','running');
   document.getElementById(id)?.classList.add('running');
@@ -3569,19 +3576,21 @@ async function runP2(id){
     updateNodeStatusBadge(id);
     showToast('✓ Phase 2 完成');
   }catch(err){
-    n.lastError=err.message||String(err);
-    const analysis=await analyzeRuntimeFailure('phase2',err.message);
+    const info=formatNodeRunError('planning',err);
+    n.lastError=info.full;
+    const analysis=await analyzeRuntimeFailure('phase2',getErrorText(err));
     targets.forEach(tid=>{
       const oc=document.getElementById('oc_'+tid);
       if(oc){
         const extra=analysis?`<br><span style="color:var(--tm)">日志分析：${escH(analysis)}</span>`:'';
-        oc.innerHTML=`<div class="p1-head">PHASE 1 · 设计思维建立</div>`+renderMD(thinkingNode.p1||'')+`<div class="pdiv"><span>PHASE 2</span></div><span style="color:var(--red)">Phase 2 失败：`+escH(err.message)+'</span>'+extra;
+        oc.innerHTML=`<div class="p1-head">PHASE 1 · 设计思维建立</div>`+renderMD(thinkingNode.p1||'')+`<div class="pdiv"><span>PHASE 2</span></div><span style="color:var(--red)">`+escH(info.full)+'</span>'+extra;
       }
     });
-    showToast('Phase 2 失败：'+err.message+(analysis?' · 已生成诊断建议':''));
+    showToast(info.short+(analysis?' · 已生成诊断建议':''));
     setRunBtns(id,'p2','idle');
     updateNodeStatusBadge(id);
   }
+  n.running=false;
   document.getElementById(id)?.classList.remove('running');
   updateNodeStatusBadge(id);
 }
@@ -3610,6 +3619,7 @@ async function runPromptNode(id){
   if(!planningNode||!planningNode.p2Done){showToast('请先连接并完成上游平面规划节点');return}
   const thinkingNode=getPlanningThinkingNode(planningNode.id);
   n.lastError='';
+  n.running=true;
   setRunBtns(id,'p3','running');
   document.getElementById(id)?.classList.add('running');
   updateNodeStatusBadge(id);
@@ -3640,8 +3650,8 @@ async function runPromptNode(id){
     updateNodeStatusBadge(id);
     showToast('✓ 视觉Prompt 已生成');
   }catch(err){
-    n.lastError=err.message||String(err);
-    const analysis=await analyzeRuntimeFailure('prompt',err.message);
+    n.lastError=getErrorText(err);
+    const analysis=await analyzeRuntimeFailure('prompt',getErrorText(err));
     const body=document.getElementById(id)?.querySelector('.nbody');
     if(body){
       const html=`<div id="prompt_preview_${id}" style="margin-top:8px;color:var(--red)">视觉转化失败：${escH(err.message)}${analysis?`<br><span style="color:var(--tm)">日志分析：${escH(analysis)}</span>`:''}</div>`;
@@ -3651,6 +3661,7 @@ async function runPromptNode(id){
     showToast('视觉转化失败：'+err.message);
     updateNodeStatusBadge(id);
   }
+  n.running=false;
   document.getElementById(id)?.classList.remove('running');
   setRunBtns(id,'p3','done');
   updateNodeStatusBadge(id);
@@ -3723,6 +3734,7 @@ ${layoutPrompt}
     const url=await generateGeminiImage(key,model,prompt,id,{aspectRatio,imageSize:'2K',refs,baseUrl:cfg.imgBaseUrl});
     if(!url)throw new Error('模型未返回平面布局图');
     n.images=[{url,label:'功能平面布局图',prompt:layoutPrompt,view:'layout'}];
+    n.lastError='';
     renderLayoutGallery(id);
     outTargets.forEach(oid=>{
       const out=nodes[oid];
@@ -3737,9 +3749,10 @@ ${layoutPrompt}
     if(st)st.textContent='已生成 1 张功能平面布局图';
     showToast('✓ 平面布局图已生成');
   }catch(err){
-    n.lastError=err.message||String(err);
-    if(st)st.textContent='失败：'+String(err.message||err).slice(0,80);
-    showToast('平面布局图生成失败：'+String(err.message||err).slice(0,40));
+    const info=formatNodeRunError('layout',err);
+    n.lastError=info.full;
+    if(st)st.textContent=info.full.slice(0,80);
+    showToast(info.short);
   }
   n.running=false;
   if(btn){btn.disabled=false;btn.textContent='▶ 生成功能平面布局图'}
@@ -3872,13 +3885,15 @@ ${planText}`,
     const url=await generateGeminiImage(key,model,prompt,id,{aspectRatio,imageSize:'2K',refs,baseUrl:cfg.imgBaseUrl});
     if(!url)throw new Error('模型未返回空间构型图');
     n.images=[{url,label:'空间构型图',prompt,view:'spatial'}];
+    n.lastError='';
     renderSpatialGallery(id);
     if(st)st.textContent='已生成 1 张空间构型图';
     showToast('✓ 空间构型图已生成');
   }catch(err){
-    n.lastError=err.message||String(err);
-    if(st)st.textContent='失败：'+String(err.message||err).slice(0,80);
-    showToast('空间构型生成失败：'+String(err.message||err).slice(0,40));
+    const info=formatNodeRunError('spatial',err);
+    n.lastError=info.full;
+    if(st)st.textContent=info.full.slice(0,80);
+    showToast(info.short);
   }
   n.running=false;
   if(btn){btn.disabled=false;btn.textContent='▶ 生成空间构型'}
@@ -4714,31 +4729,31 @@ function ensureNodeDefaultsForImport(n){
   if(n.type==='input'){
     n.files=n.files||[];n.prompt=n.prompt||'';n.collapsed=!!n.collapsed;n.w=n.w||300;n.h=n.h||220;
   }else if(n.type==='diagnosis'){
-    n.model=n.model||cfg.model;n.result=n.result||'';n.data=n.data||null;n.done=!!n.done;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||300;n.h=n.h||190;
+    n.model=n.model||cfg.model;n.result=n.result||'';n.data=n.data||null;n.done=!!n.done;n.running=!!n.running;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||300;n.h=n.h||190;
   }else if(n.type==='thinking'){
-    n.master=n.master||'';n.model=n.model||cfg.model;n.p1=n.p1||'';n.conceptData=n.conceptData||null;n.p1Hist=n.p1Hist||[];n.p1Done=!!n.p1Done;n.thinkingExpanded=!!n.thinkingExpanded;n.collapsed=!!n.collapsed;n.w=n.w||300;n.h=n.h||190;
+    n.master=n.master||'';n.model=n.model||cfg.model;n.p1=n.p1||'';n.conceptData=n.conceptData||null;n.p1Hist=n.p1Hist||[];n.p1Done=!!n.p1Done;n.running=!!n.running;n.lastError=n.lastError||'';n.thinkingExpanded=!!n.thinkingExpanded;n.collapsed=!!n.collapsed;n.w=n.w||300;n.h=n.h||190;
   }else if(n.type==='translate'){
-    n.model=n.model||cfg.model;n.result=n.result||'';n.data=n.data||null;n.done=!!n.done;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||320;n.h=n.h||220;
+    n.model=n.model||cfg.model;n.result=n.result||'';n.data=n.data||null;n.done=!!n.done;n.running=!!n.running;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||320;n.h=n.h||220;
   }else if(n.type==='planning'){
-    n.model=n.model||cfg.model;n.boundaryMode=n.boundaryMode||'auto';n.p2=n.p2||'';n.plan=n.plan||null;n.p2Done=!!n.p2Done;n.collapsed=!!n.collapsed;n.w=n.w||300;n.h=n.h||180;
+    n.model=n.model||cfg.model;n.boundaryMode=n.boundaryMode||'auto';n.p2=n.p2||'';n.plan=n.plan||null;n.p2Done=!!n.p2Done;n.running=!!n.running;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||300;n.h=n.h||180;
   }else if(n.type==='layout'){
-    n.imgModel=n.imgModel||RENDER_MODELS[1].value;n.aspectRatio=n.aspectRatio||'4:3';n.imageSize=n.imageSize||'2K';n.layoutPrompt=n.layoutPrompt||'';n.images=n.images||[];n.collapsed=!!n.collapsed;n.w=n.w||340;n.h=n.h||320;
+    n.imgModel=n.imgModel||RENDER_MODELS[1].value;n.aspectRatio=n.aspectRatio||'4:3';n.imageSize=n.imageSize||'2K';n.layoutPrompt=n.layoutPrompt||'';n.images=n.images||[];n.running=!!n.running;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||340;n.h=n.h||320;
   }else if(n.type==='spatial'){
-    n.imgModel=n.imgModel||RENDER_MODELS[1].value;n.aspectRatio=n.aspectRatio||'4:3';n.imageSize=n.imageSize||'2K';n.spatialMode=n.spatialMode||'轴测白模';n.spatialPrompt=n.spatialPrompt||'';n.images=n.images||[];n.collapsed=!!n.collapsed;n.w=n.w||340;n.h=n.h||340;
+    n.imgModel=n.imgModel||RENDER_MODELS[1].value;n.aspectRatio=n.aspectRatio||'4:3';n.imageSize=n.imageSize||'2K';n.spatialMode=n.spatialMode||'轴测白模';n.spatialPrompt=n.spatialPrompt||'';n.images=n.images||[];n.running=!!n.running;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||340;n.h=n.h||340;
   }else if(n.type==='material'){
-    n.model=n.model||cfg.model;n.result=n.result||'';n.data=n.data||null;n.done=!!n.done;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||340;n.h=n.h||320;
+    n.model=n.model||cfg.model;n.result=n.result||'';n.data=n.data||null;n.done=!!n.done;n.running=!!n.running;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||340;n.h=n.h||320;
   }else if(n.type==='color'){
-    n.model=n.model||cfg.model;n.result=n.result||'';n.data=n.data||null;n.done=!!n.done;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||340;n.h=n.h||320;
+    n.model=n.model||cfg.model;n.result=n.result||'';n.data=n.data||null;n.done=!!n.done;n.running=!!n.running;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||340;n.h=n.h||320;
   }else if(n.type==='lighting'){
-    n.model=n.model||cfg.model;n.result=n.result||'';n.data=n.data||null;n.done=!!n.done;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||340;n.h=n.h||320;
+    n.model=n.model||cfg.model;n.result=n.result||'';n.data=n.data||null;n.done=!!n.done;n.running=!!n.running;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||340;n.h=n.h||320;
   }else if(n.type==='decor'){
-    n.model=n.model||cfg.model;n.result=n.result||'';n.data=n.data||null;n.done=!!n.done;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||340;n.h=n.h||320;
+    n.model=n.model||cfg.model;n.result=n.result||'';n.data=n.data||null;n.done=!!n.done;n.running=!!n.running;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||340;n.h=n.h||320;
   }else if(n.type==='board'){
-    n.board=n.board||null;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||360;n.h=n.h||520;
+    n.board=n.board||null;n.running=!!n.running;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||360;n.h=n.h||520;
   }else if(n.type==='prompt'){
-    n.model=n.model||cfg.model;n.stylePreset=n.stylePreset||'写实';n.aspectRatio=n.aspectRatio||'4:3';n.visualMode=n.visualMode||'空间渲染';n.promptPack=n.promptPack||null;n.collapsed=!!n.collapsed;n.w=n.w||320;n.h=n.h||280;
+    n.model=n.model||cfg.model;n.stylePreset=n.stylePreset||'写实';n.aspectRatio=n.aspectRatio||'4:3';n.visualMode=n.visualMode||'空间渲染';n.promptPack=n.promptPack||null;n.running=!!n.running;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||320;n.h=n.h||280;
   }else if(n.type==='render'){
-    n.dalleKey=n.dalleKey||'';n.imgModel=n.imgModel||'gemini-3.1-flash-image-preview';n.aspectRatio=n.aspectRatio||'4:3';n.imageSize=n.imageSize||'2K';n.refImages=n.refImages||[];n.images=n.images||[];n.prompts=n.prompts||{};n.editPrompt=n.editPrompt||'';n.collapsed=!!n.collapsed;n.w=n.w||360;n.h=n.h||520;
+    n.dalleKey=n.dalleKey||'';n.imgModel=n.imgModel||'gemini-3.1-flash-image-preview';n.aspectRatio=n.aspectRatio||'4:3';n.imageSize=n.imageSize||'2K';n.refImages=n.refImages||[];n.images=n.images||[];n.prompts=n.prompts||{};n.editPrompt=n.editPrompt||'';n.running=!!n.running;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||360;n.h=n.h||520;
   }else if(n.type==='output'){
     n.p1=n.p1||'';n.p2=n.p2||'';n.plan=n.plan||null;n.layoutPrompt=n.layoutPrompt||'';n.prompts=n.prompts||null;n.images=n.images||[];n.outExpanded=!!n.outExpanded;n.outGroupOpen=!!n.outGroupOpen;n.collapsed=!!n.collapsed;n.w=n.w||380;n.h=n.h||420;
   }else if(n.type==='result'){
@@ -5757,11 +5772,12 @@ async function runRenderNode(id){
 
   }catch(err){
     n.running=false;
-    n.lastError=err.message||String(err);
+    const info=formatNodeRunError('render',err);
+    n.lastError=info.full;
     if(btn){btn.disabled=false;btn.textContent='▶ 重新生成'}
-    setRnStatus(id,'','失败：'+err.message.slice(0,60));
+    setRnStatus(id,'',info.full.slice(0,60));
     updateNodeStatusBadge(id);
-    showToast('渲染失败：'+err.message.slice(0,40));
+    showToast(info.short);
   }
   updateNodeStatusBadge(id);
 }
