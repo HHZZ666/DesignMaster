@@ -1258,6 +1258,48 @@ function addResultNode(kind,x,y){
   };
   renderNode(id);return id;
 }
+function getResultKindTitle(kind){
+  return kind==='logic'
+    ?'逻辑结果'
+    :kind==='thinking'
+      ?'概念形成结果'
+      :kind==='planning'
+        ?'平面规划结果'
+        :'功能平面布局图';
+}
+function getResultKindSub(kind){
+  return kind==='logic'
+    ?'Phase 1 + Phase 2'
+    :kind==='thinking'
+      ?'Phase 1'
+      :kind==='planning'
+        ?'Phase 2 + json_plan'
+        :'气泡分区 / 线稿表达';
+}
+function getNodeDesignPayload(nodeOrId){
+  const node=typeof nodeOrId==='string'?nodes[nodeOrId]:nodeOrId;
+  if(!node)return {p1:'',p2:'',plan:null,layoutPrompt:'',planningNode:null,thinkingNode:null};
+  let planningNode=null;
+  if(node.type==='planning')planningNode=node;
+  else if(node.type==='result')planningNode=getResultPlanningNode(node.id);
+  else if(node.type==='layout')planningNode=getLayoutPlanningNode(node.id);
+  else if(node.type==='spatial')planningNode=getSpatialPlanningNode(node.id);
+  else if(node.type==='output')planningNode=getOutputPlanningNode(node.id);
+  const thinkingNode=planningNode?getPlanningThinkingNode(planningNode.id):null;
+  const plan=node.plan||planningNode?.plan||null;
+  return {
+    p1:String(node.p1||thinkingNode?.p1||'').trim(),
+    p2:String(node.p2||planningNode?.p2||'').trim(),
+    plan,
+    layoutPrompt:String(node.layoutPrompt||plan?.layout_prompt||planningNode?.plan?.layout_prompt||'').trim(),
+    planningNode,
+    thinkingNode
+  };
+}
+function stringifyPlanData(plan){
+  if(!plan)return'';
+  try{return JSON.stringify(plan,null,2)}catch{return''}
+}
 function addRenderNode(x,y){
   const id=mkId();
   const w=document.getElementById('canvasWrap');
@@ -1879,8 +1921,8 @@ ${liteBody(n.promptPack?'已生成视觉 prompt，移入视图后显示详细内
 <div class="resize-edge bottom" onmousedown="startResize(event,'${id}','y')"></div>
 <div class="resize-handle" onmousedown="startResize(event,'${id}','both')"></div>`;
   } else if(n.type==='result'){
-    const title=n.kind==='logic'?'设计思维 / 平面规划逻辑':n.kind==='thinking'?'设计思维建立':n.kind==='planning'?'方案平面规划逻辑':'功能平面布局图';
-    const sub=n.kind==='logic'?'Phase 1 + Phase 2':n.kind==='thinking'?'Phase 1':n.kind==='planning'?'Phase 2':'气泡分区 / 线稿表达';
+    const title=getResultKindTitle(n.kind);
+    const sub=getResultKindSub(n.kind);
     if(lite){
       el.innerHTML=`
 <div class="nhead" onmousedown="startDrag(event,'${id}')">
@@ -2161,7 +2203,8 @@ function updateNodeStatusBadge(id){
 
 function restoreOut(id){
   const n=nodes[id];const oc=document.getElementById('oc_'+id);if(!oc)return;
-  const layoutPrompt=String(n.layoutPrompt||n.plan?.layout_prompt||'').trim();
+  const payload=getNodeDesignPayload(n);
+  const layoutPrompt=payload.layoutPrompt;
   if(n.images&&n.images.length){
     oc.innerHTML=`<div style="margin-bottom:8px;color:var(--tm);font-size:10px">${layoutPrompt?'平面布局图预览':'渲染预览'}</div>`;
     if(layoutPrompt){
@@ -2211,12 +2254,12 @@ function restoreOut(id){
     return;
   }
   let h='';
-  const p1Text=String(n.p1||'').trim();
-  const p2Text=stripPlanBlock(n.p2||'');
+  const p1Text=payload.p1;
+  const p2Text=stripPlanBlock(payload.p2||'');
   const p1Summary=summarizeText(stripTaggedBlock(p1Text,'json_concept'),120);
   const p2Summary=summarizeText(p2Text,160);
   const longContent=(p1Text.length+p2Text.length)>1400;
-  const hasBundle=!!(p1Text||p2Text||n.plan);
+  const hasBundle=!!(p1Text||p2Text||payload.plan);
   if(hasBundle){
     const groupOpen=!!n.outGroupOpen;
     h+=`<div class="bundle-group">`;
@@ -2231,7 +2274,7 @@ function restoreOut(id){
           <div class="bundle-mini-body">${escH(p2Summary||'等待上游平面规划结果')}</div>
         </div>
         <div class="bundle-mini">
-          <div class="bundle-mini-head"><div class="bundle-mini-title">功能平面布局图</div><div class="bundle-mini-sub">${n.plan?'已生成':'待生成'}</div></div>
+          <div class="bundle-mini-head"><div class="bundle-mini-title">功能平面布局图</div><div class="bundle-mini-sub">${payload.plan?'已生成':'待生成'}</div></div>
           <div class="bundle-mini-body">${escH(layoutPrompt||'等待平面布局图数据')}</div>
         </div>
         <div class="bundle-note">当前为合并节点组，点击右上角按钮可打开 3 张独立结果卡片。该节点组可继续作为后续节点输入。</div>
@@ -2260,7 +2303,7 @@ function restoreOut(id){
           </div>
         </div>`;
       }
-      h+=n.plan?`<div id="sk_${id}"></div>`:`<span class="oempty">暂无布局图数据</span>`;
+      h+=payload.plan?`<div id="sk_${id}"></div>`:`<span class="oempty">暂无布局图数据</span>`;
       h+=`</div></div>`;
       h+=`</div>`;
       if(longContent){
@@ -2272,7 +2315,7 @@ function restoreOut(id){
     h='<span class="oempty">连接上游节点后，输出文本结果或渲染预览</span>';
   }
   oc.innerHTML=h;
-  if(n.plan&&n.outGroupOpen)setTimeout(()=>renderSketch(id,n.plan),80);
+  if(payload.plan&&n.outGroupOpen)setTimeout(()=>renderSketch(id,payload.plan),80);
   setTimeout(()=>queueAutoFitNode(id),0);
 }
 function getResultGroupNodes(id){
@@ -2307,6 +2350,9 @@ function restoreResult(id){
   const n=nodes[id];
   const box=document.getElementById('rs_'+id);
   if(!n||!box)return;
+  const payload=getNodeDesignPayload(n);
+  const planJson=stringifyPlanData(payload.plan);
+  const layoutPrompt=payload.layoutPrompt;
   if(n.groupId)syncResultGroupVisibility(n.groupId);
   if(!n.groupOpen && n.groupRole!=='primary'){ return; }
   if(!n.groupOpen && n.groupRole==='primary'){
@@ -2323,38 +2369,73 @@ function restoreResult(id){
     return;
   }
   if(n.kind==='logic'){
-    const p1=stripTaggedBlock(n.p1||'','json_concept');
-    const p2=stripPlanBlock(n.p2||'');
-    let html='';
+    const p1=stripTaggedBlock(payload.p1||'','json_concept');
+    const p2=stripPlanBlock(payload.p2||'');
+    let content='';
     if(p1){
-      html+=`<div class="p1-head">PHASE 1 · 设计思维建立</div><div class="md-result">${renderMDCached(p1)}</div>`;
+      content+=`<div class="p1-head">PHASE 1 · 设计思维建立</div><div class="md-result">${renderMDCached(p1)}</div>`;
     }
     if(p2){
-      html+=`${p1?`<div class="pdiv"><span>PHASE 2</span></div>`:''}<div class="md-result">${renderMDCached(p2)}</div>`;
+      content+=`${p1?`<div class="pdiv"><span>PHASE 2</span></div>`:''}<div class="md-result">${renderMDCached(p2)}</div>`;
     }
-    box.innerHTML=html||'<span class="oempty">暂无设计思维与平面规划逻辑</span>';
+    box.innerHTML=content
+      ?`<div class="rn-prompt-box">
+        <div class="rn-prompt-head" onclick="toggleOutPrompt('${id}')">
+          <span>逻辑结果</span>
+          <span id="out_pt_arr_${id}">▾</span>
+        </div>
+        <div class="rn-prompt-body open" id="out_pt_body_${id}">${content}</div>
+      </div>`
+      :'<span class="oempty">暂无设计思维与平面规划逻辑</span>';
   }else if(n.kind==='thinking'){
-    const raw=stripTaggedBlock(n.p1||'','json_concept');
-    box.innerHTML=raw?`<div class="md-result">${renderMDCached(raw)}</div>`:'<span class="oempty">暂无设计思维结果</span>';
+    const raw=stripTaggedBlock(payload.p1||'','json_concept');
+    box.innerHTML=raw
+      ?`<div class="p1-head">概念形成结果</div><div class="md-result">${renderMDCached(raw)}</div>`
+      :'<span class="oempty">暂无概念形成结果</span>';
   }else if(n.kind==='planning'){
-    const raw=stripPlanBlock(n.p2||'');
-    box.innerHTML=raw?`<div class="md-result">${renderMDCached(raw)}</div>`:'<span class="oempty">暂无平面规划逻辑</span>';
+    const raw=stripPlanBlock(payload.p2||'');
+    let html=raw
+      ?`<div class="p1-head">平面规划结果</div><div class="md-result">${renderMDCached(raw)}</div>`
+      :'<span class="oempty">暂无平面规划结果</span>';
+    if(layoutPrompt){
+      html+=`<div class="rn-prompt-box" style="margin-top:10px">
+        <div class="rn-prompt-head" onclick="toggleOutLayoutPrompt('${id}')">
+          <span>layout_prompt</span>
+          <span id="out_lp_arr_${id}">▸</span>
+        </div>
+        <div class="rn-prompt-body" id="out_lp_body_${id}">
+          <div style="color:var(--tm);font-size:10px;line-height:1.7">${escH(layoutPrompt)}</div>
+        </div>
+      </div>`;
+    }
+    if(planJson){
+      html+=`<div class="rn-prompt-box" style="margin-top:10px">
+        <div class="rn-prompt-head" onclick="toggleOutPrompt('${id}')">
+          <span>json_plan</span>
+          <span id="out_pt_arr_${id}">▸</span>
+        </div>
+        <div class="rn-prompt-body" id="out_pt_body_${id}">
+          <pre style="margin:0;white-space:pre-wrap;color:var(--tm);font-size:10px;line-height:1.7">${escH(planJson)}</pre>
+        </div>
+      </div>`;
+    }
+    box.innerHTML=html;
   }else{
     let h='';
-    if(n.layoutPrompt){
+    if(layoutPrompt){
       h+=`<div class="rn-prompt-box" style="margin-bottom:10px">
         <div class="rn-prompt-head" onclick="toggleOutLayoutPrompt('${id}')">
           <span>layout_prompt</span>
           <span id="out_lp_arr_${id}">▸</span>
         </div>
         <div class="rn-prompt-body" id="out_lp_body_${id}">
-          <div style="color:var(--tm);font-size:10px;line-height:1.7">${escH(n.layoutPrompt)}</div>
+          <div style="color:var(--tm);font-size:10px;line-height:1.7">${escH(layoutPrompt)}</div>
         </div>
       </div>`;
     }
-    h+=n.plan?`<div id="sk_${id}"></div>`:'<span class="oempty">暂无功能平面布局图</span>';
+    h+=payload.plan?`<div id="sk_${id}"></div>`:'<span class="oempty">暂无功能平面布局图</span>';
     box.innerHTML=h;
-    if(n.plan)setTimeout(()=>{renderSketch(id,n.plan);queueAutoFitNode(id)},50);
+    if(payload.plan)setTimeout(()=>{renderSketch(id,payload.plan);queueAutoFitNode(id)},50);
   }
   setTimeout(()=>queueAutoFitNode(id),0);
 }
@@ -2365,10 +2446,12 @@ function replaceOutputWithPlanningResults(outputId,planningId){
   const baseX=old.x, baseY=old.y;
   const r1=addResultNode('logic',baseX,baseY);
   const l1=addLayoutNode(baseX+500,baseY);
+  const downstream=conns.filter(c=>c.from===outputId&&nodes[c.to]?.type==='render').map(c=>c.to);
   conns=conns.filter(c=>c.from!==outputId&&c.to!==outputId);
   delete nodes[outputId];
   document.getElementById(outputId)?.remove();
   conns.push({from:planningId,to:r1},{from:planningId,to:l1});
+  downstream.forEach(to=>conns.push({from:r1,to}));
   drawConnsQueued();
   return [r1,l1];
 }
@@ -5628,7 +5711,9 @@ async function runRenderNode(id){
     const srcConn=conns.find(c=>c.to===id&&['output','result','spatial'].includes(nodes[c.from]?.type));
     if(!srcConn){showToast('请先连接视觉转化节点，或连接一个含有 Phase 2 内容的结果节点');return}
     const srcNode=nodes[srcConn.from];
-    const planningNode=srcNode.type==='result'?getResultPlanningNode(srcNode.id):srcNode.type==='spatial'?getSpatialPlanningNode(srcNode.id):getOutputPlanningNode(srcNode.id);
+    const payload=srcNode.type==='spatial'?null:getNodeDesignPayload(srcNode);
+    const planningNode=srcNode.type==='result'?payload?.planningNode||null:srcNode.type==='spatial'?getSpatialPlanningNode(srcNode.id):payload?.planningNode||null;
+    const thinkingNode=payload?.thinkingNode||null;
     if(strategy==='auto_upstream')await autoRunUpstreamChain(id);
     if(srcNode.type==='spatial'){
       if(!(srcNode.images&&srcNode.images.length)){showToast('空间构型节点尚未生成结果');return}
@@ -5642,9 +5727,9 @@ async function runRenderNode(id){
         style_notes:'基于空间构型节点继续深化渲染。'
       };
     }else{
-      if(!srcNode?.p2){showToast('结果节点尚未完成 Phase 2，请先运行平面规划');return}
-      sourcePlanning={p2:srcNode.p2,plan:srcNode.plan};
-      sourceThinking={p1:srcNode.p1,master:planningNode?getPlanningThinkingNode(planningNode.id)?.master||'':''};
+      if(!payload?.p2){showToast(srcNode.type==='result'?'结果节点尚未完成 Phase 2，请先运行平面规划':'输出节点缺少可用的 Phase 2 数据');return}
+      sourcePlanning={p2:payload.p2,plan:payload.plan||null};
+      sourceThinking={p1:payload.p1,master:thinkingNode?.master||''};
     }
     sourceLabel=srcConn.from;
   }
