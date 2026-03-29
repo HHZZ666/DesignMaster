@@ -3636,24 +3636,61 @@ function buildSpatialPrompt(layoutNode,planningNode,inputNode,mode){
   const plan=planningNode?.plan||{};
   const p1=String(getPlanningThinkingNode(planningNode?.id||'')?.p1||'').trim();
   const p2=String(planningNode?.p2||'').trim();
-  const roomLabels=(Array.isArray(plan.rooms)?plan.rooms:[]).map(r=>r.label).filter(Boolean).join('、');
+  const rooms=Array.isArray(plan.rooms)?plan.rooms:[];
+  const zones=Array.isArray(plan.zones)?plan.zones:[];
+  const walls=Array.isArray(plan.walls)?plan.walls:[];
+  const roomLabels=rooms.map(r=>r.label).filter(Boolean).join('、');
   const hasInputPlan=(inputNode?.files||[]).some(f=>{
     const t=String(f.type||'');
     return t.startsWith('image/')||t==='application/pdf';
   });
+  const roomGuide=rooms.slice(0,12).map((r,i)=>{
+    const area=Number(r.w||0)*Number(r.h||0);
+    return `${i+1}.${r.label||r.id||('room_'+(i+1))} type=${r.type||'space'} x=${Number(r.x||0).toFixed(1)} y=${Number(r.y||0).toFixed(1)} w=${Number(r.w||0).toFixed(1)} h=${Number(r.h||0).toFixed(1)} area≈${area.toFixed(1)}`;
+  }).join(' ; ');
+  const zoneGuide=zones.slice(0,12).map((z,i)=>{
+    return `${i+1}.${z.label||z.id||('zone_'+(i+1))} x=${Number(z.x||0).toFixed(1)} y=${Number(z.y||0).toFixed(1)} w=${Number(z.w||0).toFixed(1)} h=${Number(z.h||0).toFixed(1)} type=${z.type||'zone'}`;
+  }).join(' ; ');
+  const wallGuide=walls.slice(0,16).map((w,i)=>{
+    if(Array.isArray(w.points)&&w.points.length>=2){
+      const pts=w.points.slice(0,4).map(p=>`(${Number(p.x||0).toFixed(1)},${Number(p.y||0).toFixed(1)})`).join('->');
+      return `${i+1}.polyline ${pts}`;
+    }
+    return `${i+1}.x1=${Number(w.x1||0).toFixed(1)} y1=${Number(w.y1||0).toFixed(1)} x2=${Number(w.x2||0).toFixed(1)} y2=${Number(w.y2||0).toFixed(1)} thick=${Number(w.thickness||w.t||0).toFixed(1)}`;
+  }).join(' ; ');
+  const planBlock=JSON.stringify({
+    rooms:rooms.slice(0,20).map(r=>({id:r.id,label:r.label,type:r.type,x:r.x,y:r.y,w:r.w,h:r.h})),
+    zones:zones.slice(0,20).map(z=>({id:z.id,label:z.label,type:z.type,x:z.x,y:z.y,w:z.w,h:z.h})),
+    walls:walls.slice(0,20).map(w=>{
+      if(Array.isArray(w.points)&&w.points.length>=2){
+        return {points:w.points.slice(0,6).map(p=>({x:p.x,y:p.y})),thickness:w.thickness||w.t||0};
+      }
+      return {x1:w.x1,y1:w.y1,x2:w.x2,y2:w.y2,thickness:w.thickness||w.t||0};
+    })
+  },null,2);
   const modeRule=mode==='空间骨架'
-    ?'输出空间骨架构型图，强调墙体围合、体块关系和开口秩序。'
+    ?'模式定义: 空间骨架。必须输出空间壳体/结构骨架图，强调墙体围合、柱网秩序、结构边界、开口节奏和主要体块关系。减去内部装饰、软装、材质、灯光、家具细节，只保留空间壳体、结构界面、必要楼板/顶板与门窗洞口。线型应清晰、克制、技术性强，允许少量粗细线区分主次结构，但不得出现写实明暗、表皮细节或装饰造型。'
     :mode==='剖轴构型'
-      ?'输出剖轴测空间构型图，强调层次、开口、围合和体量关系。'
-      :'输出轴测白模空间构型图，强调体量关系、核心空间、空间围合与流线。';
+      ?'模式定义: 剖轴构型。必须输出剖切轴测图，采用轴测/等角轴测基础，不得出现真实透视消失点。重点展示内部层次、空间剖面关系、楼板与墙体厚度、开口穿透关系和上下/前后空间咬合。画面应呈现一半外壳保留、一半剖切打开的构型逻辑，清楚暴露内部空间序列，但不得变成室内效果图或写实剖面渲染。'
+      :'模式定义: 轴测白模。必须输出等角轴测 / isometric 白模图，无透视变形，无真实相机视角。只表达纯白体量、墙体围合、楼板/顶板关系、开口位置和主次空间秩序，不表现材质、纹理、灯光、软装和真实环境。体块应简洁、完整、干净，强调纯体量表达和空间组织，不得加入彩色渲染或写实阴影。';
   return [
-    '请将二维平面布局图转化为三维空间构型图。',
+    '核心约束：这是室内空间构型生成任务，不是效果图任务，不是概念自由发挥任务。',
+    '请将二维平面布局图转化为三维空间构型图，并把输入平面图视为唯一几何依据。',
     modeRule,
-    hasInputPlan?'必须严格依据输入建筑平面图和已生成的功能平面布局图，不得改变建筑外轮廓。':'依据当前平面布局图建立合理的三维空间体块关系。',
+    hasInputPlan?'必须严格依据输入建筑平面图和已生成的功能平面布局图，不得改变建筑外轮廓、承重边界、墙体走向和门窗开口位置。':'必须严格依据当前平面布局图建立三维空间体块关系，不得擅自重组平面几何。',
+    '几何一致性要求：体量位置、尺寸比例、空间围合关系、墙体厚薄关系、开口位置、主要流线和空间连接方式必须与输入平面图及 json_plan 一致。',
+    '比例一致性要求：各空间的面积比例、主次空间大小对比、公共与私密空间占比必须与 json_plan 中的 rooms 数据一致，不得随意放大主厅、缩小次要房间或新增不存在的夹层/挑空。',
+    '表达限制：禁止写实材质、禁止透视变形、禁止色彩渲染、禁止真实灯光气氛、禁止人物与场景陈设主导画面、禁止脱离平面图自行发挥。',
     roomLabels?`重点空间包括：${roomLabels}。`:'',
+    roomGuide?`rooms 约束：${roomGuide}。`:'',
+    zoneGuide?`zones 约束：${zoneGuide}。`:'',
+    wallGuide?`walls 约束：${wallGuide}。`:'',
+    `json_plan 摘要（必须服从，不得偏离）：
+${planBlock}`,
     p1?`设计思维建立要点：${summarizeText(stripTaggedBlock(p1,'json_concept'),220)}。`:'',
     p2?`平面规划逻辑要点：${summarizeText(stripPlanBlock(p2),260)}。`:'',
-    '画面要求：严格轴测或剖轴测，白模或低饱和分析图风格，清晰体块、围合、开口、主次关系，不做真实材质表现。'
+    '画面要求：严格轴测或剖轴测的技术图解表达，强调清晰体块、围合、开口、主次关系和结构秩序，不做真实材质表现。',
+    '收尾强约束：若生成结果与平面图在体量落位、空间围合、墙体关系、开口位置、面积比例上不一致，则该结果错误，必须避免。最终输出只应是一张高一致性的空间构型图像。'
   ].filter(Boolean).join(' ');
 }
 
@@ -3677,8 +3714,30 @@ async function runSpatialNode(id){
     const model=document.getElementById('sn_model_'+id)?.value||n.imgModel||RENDER_MODELS[1].value;
     const aspectRatio=document.getElementById('sn_ratio_'+id)?.value||n.aspectRatio||'4:3';
     const mode=document.getElementById('sn_mode_'+id)?.value||n.spatialMode||'轴测白模';
+    const plan=planningNode.plan||{};
+    const rooms=Array.isArray(plan.rooms)?plan.rooms:[];
+    const zones=Array.isArray(plan.zones)?plan.zones:[];
+    const walls=Array.isArray(plan.walls)?plan.walls:[];
+    const planText=JSON.stringify({
+      rooms:rooms.map(r=>({id:r.id,label:r.label,type:r.type,x:r.x,y:r.y,w:r.w,h:r.h})),
+      zones:zones.map(z=>({id:z.id,label:z.label,type:z.type,x:z.x,y:z.y,w:z.w,h:z.h})),
+      walls:walls.map(w=>{
+        if(Array.isArray(w.points)&&w.points.length>=2){
+          return {points:w.points.map(p=>({x:p.x,y:p.y})),thickness:w.thickness||w.t||0};
+        }
+        return {x1:w.x1,y1:w.y1,x2:w.x2,y2:w.y2,thickness:w.thickness||w.t||0};
+      })
+    },null,2);
     n.imgModel=model;n.aspectRatio=aspectRatio;n.spatialMode=mode;
-    const prompt=buildSpatialPrompt(layoutNode,planningNode,inputNode,mode);
+    const basePrompt=buildSpatialPrompt(layoutNode,planningNode,inputNode,mode);
+    const prompt=[
+      '首要硬约束：严格服从输入平面布局图与 json_plan，禁止自由发挥。体量位置、尺寸比例、空间围合、墙体走向、开口位置必须一致。',
+      '首要硬约束：各空间的面积比例必须与 json_plan 中的 rooms 数据一致，不得擅自扩大、缩小、合并、错位或新增空间。',
+      basePrompt,
+      `补充结构化约束（rooms / zones / walls）：
+${planText}`,
+      '尾部硬约束：如果图像出现写实材质、透视变形、彩色渲染，或与平面图/rooms/zones/walls 不一致，则结果错误。只输出严格受控的空间构型图像。'
+    ].join('\n\n');
     n.spatialPrompt=prompt;
     const refs=[];
     const layoutRef=layoutNode.images?.[0]?dataUrlToInlineRef(layoutNode.images[0].url,'layout-plan.png'):null;
