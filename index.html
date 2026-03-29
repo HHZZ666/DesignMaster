@@ -6283,9 +6283,9 @@ function removeRenderRef(id,i){
 async function analyzeMaterialBoardFromImages(images,designText,key){
   const parts=[];
   if(String(designText||'').trim()){
-    parts.push({text:`以下是设计方案文字，请结合图像进行物料识别：\n\n${String(designText).slice(0,3000)}\n\n---\n请分析以下效果图并输出完整物料清单JSON：`});
+    parts.push({text:`以下是设计方案文字，请结合图像生成物料软装展示板数据：\n\n${String(designText).slice(0,3000)}\n\n请结合下方效果图，输出严格符合展示板版式的数据 JSON：`});
   }else{
-    parts.push({text:'请分析以下建筑效果图，输出完整物料清单JSON：'});
+    parts.push({text:'请结合以下建筑/室内效果图，输出严格符合展示板版式的数据 JSON：'});
   }
   (images||[]).forEach(img=>{
     const b64=String(img.url||'').split(',')[1];
@@ -6313,47 +6313,81 @@ async function analyzeMaterialBoardFromImages(images,designText,key){
 }
 
 /* ── MATERIAL BOARD ── */
-const SYS_MATERIAL=`你是一位专业室内设计物料顾问，擅长从建筑效果图中精准识别和拆解设计物料。
+const SYS_MATERIAL=`你是一位专业室内设计展示板设计师。你的任务不是写分析报告，而是为室内项目生成一个可直接用于排版渲染的“物料展示板（Material Board）”数据。
 
-你将收到：
-1. 一张或两张建筑/室内效果图（渲染图）
-2. 设计方案文字（包含大师手法、材料策略、空间描述）
+你会收到：
+1. 一张或多张室内效果图
+2. 一段设计方案文字
 
-你的任务是输出完整的物料清单，覆盖效果图中所有可识别的材料、家具、软装、灯具、色彩。
+请先根据设计方案和效果图识别项目名称、概念母题、材料、色彩、家具陈设、灯光与软装策略，再输出适合专业 presentation board 的结构化 JSON。
 
-输出严格遵循以下 JSON 格式，不要输出任何其他内容：
+展示板版式必须服务于以下结构：
+1. 顶部：项目名称 + 设计概念母题，一行，居中
+2. 中部主体：材料样板展示区，横向排列；每块材料卡片必须包含 材料名、色块/纹理色、适用位置、规格简述
+3. 中部：色彩系统展示；横向排列主色/辅助色/点缀色，必须标注 HEX 值和占比
+4. 中部：家具陈设展示；网格排列，每件必须包含 名称、风格、关键尺寸
+5. 底部：灯光策略摘要 + 软装策略摘要，两列布局
+
+视觉意图必须是专业物料展示板，而不是分析结果卡片：
+- 白底或浅灰底
+- 材料卡片圆角、微阴影
+- 色板为圆角色块，尺寸感明确，不小于 40px
+- 字体采用系统 sans-serif，层级清晰，标题 16px、正文 12px、标注 10px
+- 间距遵循 8px 网格
+- 整体内容适合 100% 宽度、max-width 960px 居中排版
+
+禁止事项：
+- 不要输出“分析结果”“建议”“结论”等分析性文字
+- 不要输出编号列表
+- 不要输出 emoji
+- 不要输出 Markdown
+- 不要输出 JSON 以外的任何内容
+
+输出严格遵循以下 JSON 结构：
 {
-  "project_name": "项目名称（从设计方案中提取，5-10字）",
-  "master": "参照大师名称",
-  "concept": "核心概念（5字以内）",
+  "project_name": "项目名称，5-12字",
+  "concept_motif": "设计概念母题，4-12字",
   "palette": [
-    {"name":"色彩名称","hex":"#XXXXXX","role":"功能定位（如：主调色/点缀色/中性色）"}
+    {
+      "name": "颜色名称",
+      "hex": "#RRGGBB",
+      "role": "主色/辅助色/点缀色",
+      "ratio": "占比，示例 45%"
+    }
   ],
   "materials": [
     {
-      "category": "类别（主材/辅材/家具/软装/灯具/五金）",
-      "name": "物料名称",
-      "spec": "规格/型号描述（材质、尺寸、工艺、饰面）",
-      "color": "颜色/色号",
-      "hex": "#XXXXXX（该物料的主色调十六进制）",
-      "note": "设计备注（与大师手法/概念的对应关系，15字以内）",
-      "priority": "必选/推荐/可选",
-      "price_ref": "参考价格区间（如：¥800-1200/m²、¥3500-8000/件，填估算区间）"
+      "category": "主材/辅材/家具/软装/灯具/五金",
+      "name": "材料名称",
+      "color": "颜色描述",
+      "hex": "#RRGGBB",
+      "application": "适用位置",
+      "spec": "规格简述",
+      "texture": "纹理特征，8字以内"
     }
   ],
+  "furnishings": [
+    {
+      "name": "家具或陈设名称",
+      "style": "风格特征",
+      "size": "关键尺寸"
+    }
+  ],
+  "lighting_strategy_summary": "灯光策略摘要，30字以内",
+  "decor_strategy_summary": "软装策略摘要，30字以内",
   "summary": {
     "total_items": 物料总数,
-    "cost_note": "综合造价等级评估（如：中高端精装，预估造价3000-5000元/m²）"
+    "cost_note": "可选，造价级别一句话"
   }
 }
 
-要求：
-- palette：4-6个颜色，按主次排列，hex精确
-- materials：10-16条，覆盖所有主要物料类别
-- 每个物料的 note 必须与设计方案的大师手法严格对应
-- hex 颜色尽量与效果图视觉一致
-- price_ref 给出合理的中国市场参考价格区间
-- 禁止输出 JSON 以外的任何内容`;
+数据要求：
+- palette 输出 3-5 个颜色，必须包含主色、辅助色、点缀色
+- materials 输出 8-12 项，优先覆盖墙、地、顶、木作、石材、金属、织物、灯具
+- furnishings 输出 4-8 项
+- 所有 hex 颜色尽量贴近图像真实观感
+- application、spec、size 必须简洁，适合展示板标注
+- 若信息无法完全确认，可做专业推断，但保持室内设计语境准确`;
 
 // Category styling
 const MB_CAT={
@@ -6497,55 +6531,211 @@ function renderMaterialBoard(id,mb){
   content.innerHTML=html;
 }
 
+function normalizeBoardHex(hex,fallback='#D8D2C8'){
+  const raw=String(hex||'').trim();
+  if(/^#[0-9a-fA-F]{6}$/.test(raw))return raw.toUpperCase();
+  if(/^[0-9a-fA-F]{6}$/.test(raw))return `#${raw.toUpperCase()}`;
+  return fallback;
+}
+
+function normalizeBoardData(mb){
+  const materials=(mb?.materials||[]).map(m=>({
+    category:String(m.category||'材料'),
+    name:String(m.name||'未命名材料'),
+    color:String(m.color||m.texture||'综合色'),
+    hex:normalizeBoardHex(m.hex,'#D8D2C8'),
+    application:String(m.application||m.note||'主要界面'),
+    spec:String(m.spec||'常规规格'),
+    texture:String(m.texture||m.color||'细腻')
+  }));
+
+  const furnishings=(mb?.furnishings?.length?mb.furnishings:materials
+    .filter(m=>['家具','软装'].includes(m.category))
+    .slice(0,8)
+    .map(m=>({
+      name:m.name,
+      style:m.texture||m.color||'现代简雅',
+      size:m.spec||'常规尺寸'
+    }))).map(item=>({
+      name:String(item.name||'未命名陈设'),
+      style:String(item.style||'现代简雅'),
+      size:String(item.size||'常规尺寸')
+    }));
+
+  const palette=(mb?.palette?.length?mb.palette:materials.slice(0,4).map((m,idx)=>({
+    name:m.color||m.name,
+    hex:m.hex,
+    role:idx===0?'主色':idx===1?'辅助色':'点缀色',
+    ratio:idx===0?'45%':idx===1?'30%':'12%'
+  }))).map((p,idx)=>({
+    name:String(p.name||`色彩${idx+1}`),
+    hex:normalizeBoardHex(p.hex,idx===0?'#D8D2C8':'#B7B1A7'),
+    role:String(p.role|| (idx===0?'主色':idx===1?'辅助色':'点缀色')),
+    ratio:String(p.ratio|| (idx===0?'45%':idx===1?'30%':'12%'))
+  }));
+
+  const lightingItems=materials.filter(m=>m.category==='灯具').slice(0,3).map(m=>`${m.name} ${m.application}`).join(' · ');
+  const decorItems=furnishings.slice(0,3).map(item=>item.name).join(' · ');
+
+  return {
+    projectName:String(mb?.project_name||'物料展示板'),
+    concept:String(mb?.concept_motif||mb?.concept||mb?.master||'设计概念'),
+    palette,
+    materials:materials.slice(0,12),
+    furnishings:furnishings.slice(0,8),
+    lightingSummary:String(mb?.lighting_strategy_summary||lightingItems||mb?.summary?.cost_note||'以基础照明叠加重点氛围照明，控制层次与显色。'),
+    decorSummary:String(mb?.decor_strategy_summary||decorItems||'以织物、挂画与小体量陈设建立柔和层次与居住感。'),
+    totalItems:String(mb?.summary?.total_items||materials.length||0),
+    costNote:String(mb?.summary?.cost_note||'')
+  };
+}
+
+function buildBoardSrcdoc(mb){
+  const data=normalizeBoardData(mb);
+  const materialsHtml=data.materials.map(m=>{
+    const txtColor=isLightColor(m.hex)?'#4A433C':'rgba(255,255,255,.92)';
+    return `<div style="background:#FFFFFF;border-radius:16px;box-shadow:0 6px 18px rgba(26,22,18,.08);padding:16px;display:flex;flex-direction:column;gap:8px;min-height:168px;border:1px solid rgba(60,48,38,.06)">
+      <div style="display:flex;align-items:center;gap:12px">
+        <div style="width:48px;height:48px;border-radius:12px;background:${escH(m.hex)};display:flex;align-items:flex-end;justify-content:flex-end;padding:6px;box-sizing:border-box;color:${txtColor};font-size:10px;letter-spacing:.04em">${escH(m.texture)}</div>
+        <div style="min-width:0">
+          <div style="font-size:12px;line-height:1.4;font-weight:600;color:#2E2925">${escH(m.name)}</div>
+          <div style="font-size:10px;line-height:1.4;color:#7A7269">${escH(m.category)}</div>
+        </div>
+      </div>
+      <div style="display:grid;gap:6px">
+        <div style="font-size:10px;line-height:1.4;color:#7A7269">色彩 / 纹理</div>
+        <div style="font-size:12px;line-height:1.5;color:#38322D">${escH(m.color)} · ${escH(m.hex)}</div>
+        <div style="font-size:10px;line-height:1.4;color:#7A7269">适用位置</div>
+        <div style="font-size:12px;line-height:1.5;color:#38322D">${escH(m.application)}</div>
+        <div style="font-size:10px;line-height:1.4;color:#7A7269">规格简述</div>
+        <div style="font-size:12px;line-height:1.5;color:#38322D">${escH(m.spec)}</div>
+      </div>
+    </div>`;
+  }).join('');
+
+  const paletteHtml=data.palette.map(p=>{
+    const txtColor=isLightColor(p.hex)?'#4A433C':'rgba(255,255,255,.92)';
+    return `<div style="display:grid;gap:8px;min-width:120px;flex:1">
+      <div style="height:48px;min-height:48px;border-radius:14px;background:${escH(p.hex)};display:flex;align-items:flex-end;justify-content:flex-end;padding:8px;box-sizing:border-box;color:${txtColor};font-size:10px">${escH(p.role)}</div>
+      <div style="display:grid;gap:2px">
+        <div style="font-size:12px;line-height:1.4;color:#2E2925;font-weight:600">${escH(p.name)}</div>
+        <div style="font-size:10px;line-height:1.4;color:#7A7269">${escH(p.hex)} · ${escH(p.ratio)}</div>
+      </div>
+    </div>`;
+  }).join('');
+
+  const furnishingHtml=data.furnishings.map(item=>`<div style="background:#FFFFFF;border-radius:16px;border:1px solid rgba(60,48,38,.06);padding:14px;box-shadow:0 6px 18px rgba(26,22,18,.06);display:grid;gap:6px">
+    <div style="font-size:12px;line-height:1.4;font-weight:600;color:#2E2925">${escH(item.name)}</div>
+    <div style="font-size:10px;line-height:1.4;color:#7A7269">风格</div>
+    <div style="font-size:12px;line-height:1.5;color:#38322D">${escH(item.style)}</div>
+    <div style="font-size:10px;line-height:1.4;color:#7A7269">关键尺寸</div>
+    <div style="font-size:12px;line-height:1.5;color:#38322D">${escH(item.size)}</div>
+  </div>`).join('');
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:#F5F4F1;color:#2E2925;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+  body{padding:16px}
+  .board{width:100%;max-width:960px;margin:0 auto;background:#F8F7F4;border-radius:24px;padding:24px;display:grid;gap:24px}
+  .title{display:grid;gap:8px;justify-items:center;text-align:center}
+  .title h1{margin:0;font-size:16px;line-height:1.4;font-weight:600;letter-spacing:.06em}
+  .title p{margin:0;font-size:12px;line-height:1.5;color:#7A7269}
+  .section{display:grid;gap:16px}
+  .section-head{font-size:10px;line-height:1.4;color:#8B8278;letter-spacing:.12em;text-transform:uppercase}
+  .material-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:16px}
+  .palette-row{display:flex;gap:16px;flex-wrap:wrap}
+  .furnishing-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:16px}
+  .strategy-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+  .strategy-card{background:#FFFFFF;border-radius:16px;padding:16px;box-shadow:0 6px 18px rgba(26,22,18,.06);display:grid;gap:8px;border:1px solid rgba(60,48,38,.06)}
+  .strategy-title{font-size:10px;line-height:1.4;color:#8B8278;letter-spacing:.12em;text-transform:uppercase}
+  .strategy-text{font-size:12px;line-height:1.6;color:#38322D}
+  .meta{font-size:10px;line-height:1.4;color:#8B8278;text-align:right}
+  @media (max-width:640px){
+    body{padding:8px}
+    .board{padding:16px;gap:16px;border-radius:18px}
+    .material-grid,.furnishing-grid,.strategy-grid{grid-template-columns:1fr}
+    .palette-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  }
+</style>
+</head>
+<body>
+  <div class="board">
+    <div class="title">
+      <h1>${escH(data.projectName)} · ${escH(data.concept)}</h1>
+      <p>Material Board</p>
+    </div>
+    <section class="section">
+      <div class="section-head">Materials</div>
+      <div class="material-grid">${materialsHtml}</div>
+    </section>
+    <section class="section">
+      <div class="section-head">Palette</div>
+      <div class="palette-row">${paletteHtml}</div>
+    </section>
+    <section class="section">
+      <div class="section-head">Furniture & Decor</div>
+      <div class="furnishing-grid">${furnishingHtml}</div>
+    </section>
+    <section class="section">
+      <div class="section-head">Strategy</div>
+      <div class="strategy-grid">
+        <div class="strategy-card">
+          <div class="strategy-title">Lighting Strategy</div>
+          <div class="strategy-text">${escH(data.lightingSummary)}</div>
+        </div>
+        <div class="strategy-card">
+          <div class="strategy-title">Decor Strategy</div>
+          <div class="strategy-text">${escH(data.decorSummary)}</div>
+        </div>
+      </div>
+    </section>
+    <div class="meta">${escH(data.costNote||`物料数量 ${data.totalItems}`)}</div>
+  </div>
+</body>
+</html>`;
+}
+
+function fitBoardFrame(id){
+  const frame=document.getElementById(`board_iframe_${id}`);
+  if(!frame)return;
+  try{
+    const doc=frame.contentDocument;
+    if(!doc)return;
+    const height=Math.max(
+      doc.documentElement?.scrollHeight||0,
+      doc.body?.scrollHeight||0,
+      320
+    );
+    frame.style.height=`${height}px`;
+    queueAutoFitNode(id);
+  }catch(_err){}
+}
+
 function renderBoardNode(id,mb){
   const content=document.getElementById('board_content_'+id);
   if(!content)return;
+  content.innerHTML='';
 
-  const cats={};
-  (mb.materials||[]).forEach(m=>{
-    const cat=m.category||'其他';
-    if(!cats[cat])cats[cat]=[];
-    cats[cat].push(m);
-  });
+  const wrap=document.createElement('div');
+  wrap.style.cssText='margin-top:8px;border:1px solid rgba(255,255,255,.06);border-radius:16px;overflow:hidden;background:#13110f';
 
-  let html=`<div style="margin-top:8px">`;
-  if(mb.palette&&mb.palette.length){
-    html+=`<div class="mb-section-title">色彩体系</div>`;
-    html+=`<div style="display:flex;gap:0;margin-bottom:10px;border-radius:5px;overflow:hidden;border:1px solid var(--b1)">`;
-    mb.palette.forEach(p=>{
-      const txtClr=isLightColor(p.hex||'#888')?'rgba(0,0,0,.55)':'rgba(255,255,255,.65)';
-      html+=`<div style="flex:1;height:36px;background:${escH(p.hex||'#888')};display:flex;flex-direction:column;align-items:center;justify-content:center;min-width:0" title="${escH(p.name)} · ${escH(p.role||'')}">
-        <span style="font-size:7px;color:${txtClr};letter-spacing:.03em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:90%;text-align:center">${escH(p.name||'')}</span>
-      </div>`;
-    });
-    html+=`</div>`;
-  }
-  Object.entries(cats).forEach(([cat,items])=>{
-    const cs=MB_CAT[cat]||{bg:'rgba(80,78,72,.2)',color:'#8a8070'};
-    html+=`<div class="mb-section-title" style="margin-top:10px">${escH(cat)}</div>`;
-    html+=items.map(m=>`<div class="mb-item">
-      <div class="mb-item-top">
-        <span class="mb-cat" style="background:${cs.bg};color:${cs.color}">${escH(cat)}</span>
-        <span class="mb-pri">${escH(m.priority||'')}</span>
-      </div>
-      <div class="mb-name">${escH(m.name||'未命名物料')}</div>
-      <div class="mb-spec">${escH(m.spec||'')}</div>
-      <div class="mb-meta-row">
-        <span>${escH(m.color||'')}</span>
-        <span>${escH(m.price_ref||'')}</span>
-      </div>
-      ${m.note?`<div class="mb-note">${escH(m.note)}</div>`:''}
-    </div>`).join('');
-  });
-  if(mb.summary){
-    html+=`<div class="mb-summary">
-      <div>总项数：${escH(String(mb.summary.total_items||0))}</div>
-      <div>${escH(mb.summary.cost_note||'')}</div>
-    </div>`;
-  }
-  html+=`</div>`;
-  content.innerHTML=html;
-  queueAutoFitNode(id);
+  const iframe=document.createElement('iframe');
+  iframe.id=`board_iframe_${id}`;
+  iframe.setAttribute('title','material-board-preview');
+  iframe.setAttribute('scrolling','no');
+  iframe.style.cssText='display:block;width:100%;border:0;background:#F5F4F1;height:320px';
+  iframe.onload=()=>fitBoardFrame(id);
+  iframe.srcdoc=buildBoardSrcdoc(mb);
+
+  wrap.appendChild(iframe);
+  content.appendChild(wrap);
+  setTimeout(()=>fitBoardFrame(id),0);
+  setTimeout(()=>fitBoardFrame(id),120);
 }
 
 async function runBoardNode(id){
@@ -6559,8 +6749,8 @@ async function runBoardNode(id){
   n.running=true;n.lastError='';updateNodeStatusBadge(id);
   const btn=document.getElementById('bbtn_'+id);
   const content=document.getElementById('board_content_'+id);
-  if(btn){btn.disabled=true;btn.textContent='⏳ 分析中…'}
-  if(content)content.innerHTML='<div class="mb-loading">Gemini Vision 正在生成物料软装展示板…</div>';
+  if(btn){btn.disabled=true;btn.textContent='⏳ 生成中…'}
+  if(content)content.innerHTML='<div class="mb-loading">正在生成物料展示板...</div>';
   try{
     const mb=await analyzeMaterialBoardFromImages(renderNode.images,getBoardDesignText(id),gemKey);
     n.board=mb;
@@ -6572,7 +6762,7 @@ async function runBoardNode(id){
     showToast('展示板生成失败：'+String(n.lastError).slice(0,40));
   }
   n.running=false;
-  if(btn){btn.disabled=false;btn.textContent='▶ 物料软装展示板'}
+  if(btn){btn.disabled=false;btn.textContent='↻ 重新生成展示板'}
   updateNodeStatusBadge(id);
 }
 
