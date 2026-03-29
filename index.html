@@ -756,6 +756,7 @@ let imageLazyObserver=null;
 let viewportRefreshTimer=0;
 let viewportRefreshRaf=0;
 let resultGroupFramesRaf=0;
+let periodicConnCleanupTimer=0;
 
 function headersToObj(headers){
   if(!headers)return {};
@@ -883,6 +884,7 @@ function init(){
     openCanvasMenu(e.clientX,e.clientY);
   });
   setupConnClickDelete();
+  if(!periodicConnCleanupTimer)periodicConnCleanupTimer=window.setInterval(periodicConnCleanup,30000);
 }
 function loadSaved(){
   try{const s=localStorage.getItem('dmv3cfg');if(s){Object.assign(cfg,JSON.parse(s));applySettings()}}catch(e){}
@@ -1258,10 +1260,18 @@ function addResultTriplet(x,y,planningId=null){
   const baseY=y!=null?y:((document.getElementById('canvasWrap').clientHeight/2-tf.y)/tf.s-100);
   const r1=addResultNode('logic',baseX,baseY);
   const l1=addLayoutNode(baseX+500,baseY);
+  const gid='result_group_'+mkId();
+  nodes[r1].groupId=gid;
+  nodes[r1].groupRole='primary';
+  nodes[r1].groupOpen=true;
+  nodes[l1].groupId=gid;
+  nodes[l1].groupRole='item';
+  nodes[l1].groupOpen=true;
   if(planningId){
     conns.push({from:planningId,to:r1},{from:planningId,to:l1});
     drawConnsQueued();
   }
+  renderResultGroupFrames();
   return [r1,l1];
 }
 function addResultNode(kind,x,y){
@@ -2344,14 +2354,14 @@ function restoreOut(id){
 function getResultGroupNodes(id){
   const n=nodes[id];
   if(!n?.groupId)return [id];
-  return Object.keys(nodes).filter(nid=>nodes[nid]?.type==='result'&&nodes[nid].groupId===n.groupId);
+  return Object.keys(nodes).filter(nid=>nodes[nid]?.groupId===n.groupId);
 }
 function getPrimaryResultNodeId(id){
   const ids=getResultGroupNodes(id);
   return ids.find(nid=>nodes[nid]?.groupRole==='primary')||ids[0]||id;
 }
 function syncResultGroupVisibility(groupId){
-  const ids=Object.keys(nodes).filter(id=>nodes[id]?.type==='result'&&nodes[id].groupId===groupId);
+  const ids=Object.keys(nodes).filter(id=>nodes[id]?.groupId===groupId);
   if(!ids.length)return;
   const primary=ids.find(id=>nodes[id].groupRole==='primary')||ids[0];
   const open=!!nodes[primary].groupOpen;
@@ -2360,6 +2370,41 @@ function syncResultGroupVisibility(groupId){
     const el=document.getElementById(id);
     if(el)el.style.display=(open||id===primary)?'':'none';
   });
+}
+function syncResultGroupAfterRemoval(id,removedNode=null){
+  const gid=removedNode?.groupId||nodes[id]?.groupId||'';
+  if(!gid){
+    renderResultGroupFrames();
+    return;
+  }
+  const ids=Object.keys(nodes).filter(nid=>nodes[nid]?.groupId===gid);
+  if(ids.length<=1){
+    ids.forEach(nid=>{
+      const n=nodes[nid];
+      if(!n)return;
+      n.groupId='';
+      n.groupRole='item';
+      n.groupOpen=true;
+      const el=document.getElementById(nid);
+      if(el)el.style.display='';
+      if(n.type==='result')renderNode(nid);
+    });
+    renderResultGroupFrames();
+    return;
+  }
+  const prevPrimary=ids.find(nid=>nodes[nid]?.groupRole==='primary');
+  const primary=ids.find(nid=>nodes[nid]?.kind==='logic')||prevPrimary||ids[0];
+  const open=prevPrimary
+    ?!!nodes[prevPrimary]?.groupOpen
+    :(removedNode?.groupRole==='primary'?!!removedNode?.groupOpen:true);
+  ids.forEach(nid=>{
+    const n=nodes[nid];
+    if(!n)return;
+    n.groupRole=nid===primary?'primary':'item';
+    n.groupOpen=open;
+  });
+  syncResultGroupVisibility(gid);
+  renderResultGroupFrames();
 }
 function toggleResultGroup(id){
   const n=nodes[id];if(!n?.groupId)return;
@@ -2469,6 +2514,13 @@ function replaceOutputWithPlanningResults(outputId,planningId){
   const baseX=old.x, baseY=old.y;
   const r1=addResultNode('logic',baseX,baseY);
   const l1=addLayoutNode(baseX+500,baseY);
+  const gid='result_group_'+mkId();
+  nodes[r1].groupId=gid;
+  nodes[r1].groupRole='primary';
+  nodes[r1].groupOpen=true;
+  nodes[l1].groupId=gid;
+  nodes[l1].groupRole='item';
+  nodes[l1].groupOpen=true;
   const downstream=conns.filter(c=>c.from===outputId&&nodes[c.to]?.type==='render').map(c=>c.to);
   conns=conns.filter(c=>c.from!==outputId&&c.to!==outputId);
   delete nodes[outputId];
@@ -2498,7 +2550,7 @@ function getResultGroupMap(){
   const groups={};
   Object.keys(nodes).forEach(id=>{
     const n=nodes[id];
-    if(n?.type!=='result'||!n.groupId)return;
+    if(!n?.groupId)return;
     (groups[n.groupId]||(groups[n.groupId]=[])).push(id);
   });
   return groups;
@@ -2507,6 +2559,7 @@ function renderResultGroupFramesNow(){
   const canvas=document.getElementById('canvas');
   if(!canvas)return;
   canvas.querySelectorAll('.node-group-frame').forEach(el=>el.remove());
+  const canvasRect=canvas.getBoundingClientRect();
   const groups=getResultGroupMap();
   Object.entries(groups).forEach(([gid,ids])=>{
     const visible=ids.filter(id=>{
@@ -2515,26 +2568,33 @@ function renderResultGroupFramesNow(){
     });
     if(!visible.length)return;
     let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+    const scale=tf.s||1;
     visible.forEach(id=>{
-      const n=nodes[id],el=document.getElementById(id);
-      if(!n||!el)return;
-      minX=Math.min(minX,n.x);
-      minY=Math.min(minY,n.y);
-      maxX=Math.max(maxX,n.x+el.offsetWidth);
-      maxY=Math.max(maxY,n.y+el.offsetHeight);
+      const el=document.getElementById(id);
+      if(!el)return;
+      const rect=el.getBoundingClientRect();
+      const left=(rect.left-canvasRect.left)/scale;
+      const top=(rect.top-canvasRect.top)/scale;
+      const right=(rect.right-canvasRect.left)/scale;
+      const bottom=(rect.bottom-canvasRect.top)/scale;
+      minX=Math.min(minX,left);
+      minY=Math.min(minY,top);
+      maxX=Math.max(maxX,right);
+      maxY=Math.max(maxY,bottom);
     });
     if(!isFinite(minX))return;
     const primary=ids.find(id=>nodes[id]?.groupRole==='primary')||ids[0];
     const open=!!nodes[primary]?.groupOpen;
+    const padX=14,padTop=34,padBottom=14;
     const frame=document.createElement('div');
     frame.className='node-group-frame'+(open?'':' collapsed');
-    frame.style.left=(minX-14)+'px';
-    frame.style.top=(minY-34)+'px';
-    frame.style.width=(maxX-minX+28)+'px';
-    frame.style.height=(maxY-minY+48)+'px';
+    frame.style.left=(minX-padX)+'px';
+    frame.style.top=(minY-padTop)+'px';
+    frame.style.width=(maxX-minX+padX*2)+'px';
+    frame.style.height=(maxY-minY+padTop+padBottom)+'px';
     frame.innerHTML=`<div class="node-group-head">
       <div class="node-group-title">结果节点组</div>
-      <div class="node-group-meta">${open?'3 cards':'merged'}</div>
+      <div class="node-group-meta">${open?`${visible.length} cards`:'merged'}</div>
       <button class="node-group-btn" onclick="toggleResultGroup('${primary}')">${open?'合并':'解组'}</button>
     </div>`;
     canvas.insertBefore(frame,canvas.firstChild);
@@ -2838,11 +2898,17 @@ function drawConns(){
   const svg=document.getElementById('connections');
   svg.querySelectorAll('.cp:not(.preview)').forEach(e=>e.remove());
   document.querySelectorAll('.port.connected').forEach(el=>el.classList.remove('connected'));
+  conns=conns.filter(c=>nodes[c.from]&&nodes[c.to]);
   const wr=document.getElementById('canvasWrap').getBoundingClientRect();
   conns.forEach(c=>{
+    const fromNode=nodes[c.from],toNode=nodes[c.to];
     const fe=document.getElementById(c.from),te=document.getElementById(c.to);
     if(!fe||!te)return;
-    if(fe.style.display==='none'||te.style.display==='none')return;
+    if(
+      fe.style.display==='none'||te.style.display==='none'||
+      (fromNode?.groupId&&fromNode?.groupRole!=='primary'&&!fromNode?.groupOpen)||
+      (toNode?.groupId&&toNode?.groupRole!=='primary'&&!toNode?.groupOpen)
+    )return;
     const fromVisible=isNodeNearViewport(c.from,220);
     const toVisible=isNodeNearViewport(c.to,220);
     if(!fromVisible&&!toVisible)return;
@@ -4475,7 +4541,24 @@ async function runAllDiagnosis(){const ids=Object.keys(nodes).filter(id=>nodes[i
 async function runAllTranslate(){const ids=Object.keys(nodes).filter(id=>nodes[id].type==='translate');for(const id of ids)await runTranslate(id)}
 
 /* ── NODE OPS ── */
-function removeNode(id){const gid=nodes[id]?.groupId;document.getElementById(id)?.remove();delete nodes[id];conns=conns.filter(c=>c.from!==id&&c.to!==id);drawConnsQueued();if(gid)renderResultGroupFrames()}
+function periodicConnCleanup(){
+  const before=conns.length;
+  conns=conns.filter(c=>nodes[c.from]&&nodes[c.to]);
+  if(conns.length!==before){
+    drawConnsQueued();
+    renderResultGroupFrames();
+  }
+}
+function removeNode(id){
+  const node=nodes[id];
+  if(!node)return;
+  document.getElementById(id)?.remove();
+  delete nodes[id];
+  conns=conns.filter(c=>c.from!==id&&c.to!==id);
+  if(node.groupId)syncResultGroupAfterRemoval(id,node);
+  drawConnsQueued();
+  renderResultGroupFrames();
+}
 function toggleNodeCollapse(id){
   const n=nodes[id];if(!n)return;
   n.collapsed=!n.collapsed;
@@ -4918,7 +5001,7 @@ function ensureNodeDefaultsForImport(n){
   }else if(n.type==='planning'){
     n.model=n.model||cfg.model;n.boundaryMode=n.boundaryMode||'auto';n.p2=n.p2||'';n.plan=n.plan||null;n.p2Done=!!n.p2Done;n.running=!!n.running;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||300;n.h=n.h||180;
   }else if(n.type==='layout'){
-    n.imgModel=n.imgModel||RENDER_MODELS[1].value;n.aspectRatio=n.aspectRatio||'4:3';n.imageSize=n.imageSize||'2K';n.layoutPrompt=n.layoutPrompt||'';n.images=n.images||[];n.running=!!n.running;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||340;n.h=n.h||320;
+    n.imgModel=n.imgModel||RENDER_MODELS[1].value;n.aspectRatio=n.aspectRatio||'4:3';n.imageSize=n.imageSize||'2K';n.layoutPrompt=n.layoutPrompt||'';n.images=n.images||[];n.running=!!n.running;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.groupId=n.groupId||'';n.groupRole=n.groupRole||'item';n.groupOpen=('groupOpen' in n)?!!n.groupOpen:true;n.w=n.w||340;n.h=n.h||320;
   }else if(n.type==='spatial'){
     n.imgModel=n.imgModel||RENDER_MODELS[1].value;n.aspectRatio=n.aspectRatio||'4:3';n.imageSize=n.imageSize||'2K';n.spatialMode=n.spatialMode||'轴测白模';n.spatialPrompt=n.spatialPrompt||'';n.images=n.images||[];n.running=!!n.running;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||340;n.h=n.h||340;
   }else if(n.type==='material'){
