@@ -5099,12 +5099,18 @@ const SYS_RENDER_PROMPT=`你是一位专业建筑渲染提示词工程师，精�
 你将收到一份建筑/室内设计方案，包含：
 - Phase 1：设计大师手法、概念母题、材料策略、光线策略、情绪弧线
 - Phase 2：功能分区、空间序列、关键节点、平面逻辑
+- 上游专项逻辑：材料、色彩、灯光、软装的正文摘要与 render_xxx_prompt
 
 你的任务是提炼出两条专业建筑渲染提示词，用于 AI 图像生成，必须：
-1. 严格从设计逻辑中提炼——材料、光线、氛围必须与大师手法一致
+1. 严格从设计逻辑中提炼，保持与 Phase 1、Phase 2 以及上游材料/色彩/灯光/软装逻辑完全一致
 2. 每条提示词用英文撰写（AI 图像模型对英文理解更准确）
 3. 提示词结构：[视角] + [空间描述] + [材料与光线] + [氛围] + [风格参考] + [技术参数]
-4. 禁止使用通用描述，每个词都必须可以追溯到设计逻辑
+4. 必须显式吸收上游出现的具体材料、色彩、灯光、软装关键词；若存在 render_material_prompt、render_color_prompt、render_light_prompt、render_decor_prompt，必须融合其关键信息
+5. 可追溯性约束：提示词中的每一条描述都必须能在输入中的具体条目、策略、节点、摘要或 render_xxx_prompt 中找到对应依据，不得凭空补设
+6. 禁止泛化：不要写 "elegant lighting" "modern materials" "nice furniture" 这类空泛描述，必须写成可执行、可视化的具体表述，例如 "matte white oak flooring with brass inlay details"、"warm 2700K recessed lighting with 3000K accent spots"
+7. 如果上游只提供部分专项逻辑，也必须最大化保留已有专项信息，并优先保留空间构型、材料节点、色彩关系、光源类型、软装类别等具体描述
+8. 若上游存在空间构型或平面节点信息，渲染提示词必须保持空间秩序、体量关系、开口逻辑、主要视点与之对应
+9. 不要把中文原文照抄成冗长摘要，而是将其压缩成高密度、强约束、可执行的英文渲染提示词
 
 输出严格遵循以下 JSON 格式，不要输出任何其他内容：
 {
@@ -5234,6 +5240,82 @@ const SYS_DECOR_LOGIC=`你是一位专业室内设计软装顾问，负责基于
 - 强调陈设秩序、尺度关系、视觉焦点与氛围完成度
 - render_decor_prompt 必须适合直接用于图像渲染`;
 
+function summarizeRenderContextText(text,maxLen=500){
+  const clean=String(text||'').replace(/\s+/g,' ').trim();
+  if(!clean)return '';
+  return clean.length>maxLen?clean.slice(0,maxLen)+'…':clean;
+}
+
+function buildFullDesignContext(sourceThinking,sourcePlanning,materialNode,colorNode,lightingNode,decorNode){
+  const sections=[];
+  const p1=String(sourceThinking?.p1||'').trim();
+  const p2=String(sourcePlanning?.p2||'').trim();
+  if(p1)sections.push(`设计思维（Phase 1）:\n${p1}`);
+  if(p2)sections.push(`平面规划（Phase 2）:\n${p2}`);
+
+  const logicNodes=[
+    {
+      title:'材料逻辑',
+      node:materialNode,
+      promptKey:'render_material_prompt',
+      fallbackPrompt:''
+    },
+    {
+      title:'色彩逻辑',
+      node:colorNode,
+      promptKey:'render_color_prompt',
+      fallbackPrompt:''
+    },
+    {
+      title:'灯光逻辑',
+      node:lightingNode,
+      promptKey:'render_light_prompt',
+      fallbackPrompt:''
+    },
+    {
+      title:'软装逻辑',
+      node:decorNode,
+      promptKey:'render_decor_prompt',
+      fallbackPrompt:''
+    }
+  ];
+
+  logicNodes.forEach(({title,node,promptKey,fallbackPrompt})=>{
+    if(!node)return;
+    const summary=summarizeRenderContextText(node.result||'',500);
+    const renderPrompt=String(node.data?.[promptKey]||fallbackPrompt||'').trim();
+    const block=[
+      `${title}正文摘要:`,
+      summary||'无',
+      `${title}渲染摘要:`,
+      renderPrompt||'无'
+    ].join('\n');
+    sections.push(block);
+  });
+
+  return sections.filter(Boolean).join('\n\n---\n\n');
+}
+
+function buildStructuredRenderPrompt({
+  spatialPrompt='',
+  materialPrompt='',
+  colorPrompt='',
+  lightingPrompt='',
+  decorPrompt='',
+  viewInstruction='',
+  qualityInstruction=''
+}={}){
+  const sections=[
+    ['空间基础',spatialPrompt],
+    ['材料系统',materialPrompt],
+    ['色彩系统',colorPrompt],
+    ['灯光系统',lightingPrompt],
+    ['软装系统',decorPrompt],
+    ['渲染指令',[viewInstruction,qualityInstruction].filter(Boolean).join(' ')]
+  ].filter(([,text])=>String(text||'').trim());
+  return sections.map(([title,text])=>`${title}：${String(text).trim()}`).join('\n');
+}
+
 async function runRenderNode(id){
   const n=nodes[id];
   if(n.running)return;
@@ -5246,6 +5328,10 @@ async function runRenderNode(id){
   const promptNode=getRenderPromptNode(id);
   const inputNode=getRenderInputNode(id);
   const materialNode=getRenderMaterialNode(id);
+  let renderMaterialNode=materialNode||null;
+  let renderColorNode=null;
+  let renderLightingNode=null;
+  let renderDecorNode=null;
   let sourcePrompts=null;
   let sourcePlanning=null;
   let sourceThinking=null;
@@ -5294,8 +5380,18 @@ async function runRenderNode(id){
     const materialData=materialNode.data||parseTaggedJSON(materialNode.result||'','json_material_logic')||{};
     sourcePrompts={
       concept:'材料逻辑渲染',
-      bird_prompt:`${spatialNode?.spatialPrompt||''} ${materialData.render_material_prompt||''} 在此基础上生成高完成度轴测或鸟瞰空间效果图，重点表达材料层次、界面质感和重点节点。`.trim(),
-      interior_prompt:`${spatialNode?.spatialPrompt||''} ${materialData.render_material_prompt||''} 在此基础上生成人视角室内效果图，强化地面、墙面、顶面、五金和关键家具材质表现。`.trim(),
+      bird_prompt:buildStructuredRenderPrompt({
+        spatialPrompt:spatialNode?.spatialPrompt||'',
+        materialPrompt:materialData.render_material_prompt||'',
+        viewInstruction:'生成高完成度轴测或鸟瞰空间效果图，严格保留原始空间构型、体量围合、开口逻辑与主次秩序。',
+        qualityInstruction:'重点表达地面、墙面、顶面、五金与重点节点的材料层次、界面质感和细部收口。'
+      }),
+      interior_prompt:buildStructuredRenderPrompt({
+        spatialPrompt:spatialNode?.spatialPrompt||'',
+        materialPrompt:materialData.render_material_prompt||'',
+        viewInstruction:'生成人视角室内效果图，保持空间构型、开口关系、主要视线方向与核心界面秩序一致。',
+        qualityInstruction:'强化地面、墙面、顶面、五金和关键家具材质表现，确保质感、反射度、触感和重点节点真实可见。'
+      }),
       style_notes:'基于材料逻辑节点继续深化渲染。'
     };
     sourceLabel=materialNode.id;
@@ -5314,6 +5410,10 @@ async function runRenderNode(id){
       if(spatialNode&&!(spatialNode.images&&spatialNode.images.length))await runSpatialNode(spatialNode.id);
     }
     if(!decorNode.done){showToast('请先运行上游软装逻辑节点');return}
+    renderMaterialNode=materialNode2||null;
+    renderColorNode=colorNode||null;
+    renderLightingNode=lightingNode||null;
+    renderDecorNode=decorNode||null;
     sourcePlanning={p2:planningNode?.p2||'',plan:planningNode?.plan||null};
     sourceThinking={p1:getPlanningThinkingNode(planningNode?.id||'')?.p1||'',master:planningNode?getPlanningThinkingNode(planningNode.id)?.master||'':''};
     directRefs=(spatialNode?.images||[]).map(img=>dataUrlToInlineRef(img.url,'spatial-massing.png')).filter(Boolean);
@@ -5323,8 +5423,24 @@ async function runRenderNode(id){
     const decorData=decorNode.data||parseTaggedJSON(decorNode.result||'','json_decor_logic')||{};
     sourcePrompts={
       concept:'软装逻辑渲染',
-      bird_prompt:`${spatialNode?.spatialPrompt||''} ${materialData.render_material_prompt||''} ${colorData.render_color_prompt||''} ${lightData.render_light_prompt||''} ${decorData.render_decor_prompt||''} 在此基础上生成高完成度轴测或鸟瞰空间效果图。`.trim(),
-      interior_prompt:`${spatialNode?.spatialPrompt||''} ${materialData.render_material_prompt||''} ${colorData.render_color_prompt||''} ${lightData.render_light_prompt||''} ${decorData.render_decor_prompt||''} 在此基础上生成人视角室内效果图，完整呈现材料、色彩、灯光和软装系统。`.trim(),
+      bird_prompt:buildStructuredRenderPrompt({
+        spatialPrompt:spatialNode?.spatialPrompt||'',
+        materialPrompt:materialData.render_material_prompt||'',
+        colorPrompt:colorData.render_color_prompt||'',
+        lightingPrompt:lightData.render_light_prompt||'',
+        decorPrompt:decorData.render_decor_prompt||'',
+        viewInstruction:'生成高完成度轴测或鸟瞰空间效果图，完整保留空间构型、平面秩序、功能分区与主要节点关系。',
+        qualityInstruction:'系统呈现材料、色彩、灯光和软装的协同关系，突出界面层次、视觉焦点、灯光层级与陈设秩序。'
+      }),
+      interior_prompt:buildStructuredRenderPrompt({
+        spatialPrompt:spatialNode?.spatialPrompt||'',
+        materialPrompt:materialData.render_material_prompt||'',
+        colorPrompt:colorData.render_color_prompt||'',
+        lightingPrompt:lightData.render_light_prompt||'',
+        decorPrompt:decorData.render_decor_prompt||'',
+        viewInstruction:'生成人视角室内效果图，保持空间构型、开口逻辑、主要动线与核心视点一致。',
+        qualityInstruction:'完整呈现材料、色彩、灯光和软装系统，明确主次光源、材质反应、色彩落位和家具陈设层次。'
+      }),
       style_notes:'基于软装逻辑节点继续深化渲染。'
     };
     sourceLabel=decorNode.id;
@@ -5389,7 +5505,14 @@ async function runRenderNode(id){
 
   try{
     // ── STEP 1: Claude 从设计逻辑提炼渲染提示词 ──────────────────────
-    const designContext=`${sourceThinking?.p1||''}\n\n---\n\n${sourcePlanning?.p2||''}`;
+    const designContext=buildFullDesignContext(
+      sourceThinking,
+      sourcePlanning,
+      renderMaterialNode,
+      renderColorNode,
+      renderLightingNode,
+      renderDecorNode
+    );
     const claudeKey=cfg.apiKey||'';
     const claudeProvider=PROVIDERS.find(p=>p.id===cfg.provider)||PROVIDERS[0];
     let renderPrompts=sourcePrompts||null;
