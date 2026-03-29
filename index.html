@@ -2892,6 +2892,117 @@ function getRenderSpatialNode(renderId){
 function getRenderMaterialNode(renderId){
   return getUpstreamNode(renderId,'material');
 }
+function getNodeRunStrategy(node,opts={}){
+  if(opts.skipAutoUpstream)return'current_only';
+  return opts.strategy||node?.runStrategy||'current_only';
+}
+const AUTO_RUN_PRIORITY={
+  diagnosis:1,
+  thinking:2,
+  translate:3,
+  planning:4,
+  prompt:4.5,
+  layout:5,
+  spatial:6,
+  material:7,
+  color:8,
+  lighting:9,
+  decor:10
+};
+function collectUpstreamChainIds(startId){
+  const seen=new Set();
+  const stack=[startId];
+  while(stack.length){
+    const currentId=stack.pop();
+    conns.filter(c=>c.to===currentId).forEach(c=>{
+      if(!seen.has(c.from)&&nodes[c.from]){
+        seen.add(c.from);
+        stack.push(c.from);
+      }
+    });
+  }
+  return seen;
+}
+function extendAutoRunIdsForRender(renderId,idSet){
+  const addId=id=>{
+    if(id&&nodes[id])idSet.add(id);
+  };
+  const immediateSources=conns.filter(c=>c.to===renderId).map(c=>nodes[c.from]).filter(Boolean);
+  immediateSources.forEach(src=>{
+    if(src.type==='prompt'){
+      const planningNode=getPromptPlanningNode(src.id);
+      if(!planningNode)return;
+      getPlanningLayoutNodes(planningNode.id).forEach(layoutId=>{
+        addId(layoutId);
+        getDownstreamNodes(layoutId,'spatial').forEach(addId);
+      });
+      return;
+    }
+    if(src.type==='output'||src.type==='result'){
+      const planningNode=src.type==='result'?getResultPlanningNode(src.id):getOutputPlanningNode(src.id);
+      if(!planningNode)return;
+      getPlanningLayoutNodes(planningNode.id).forEach(layoutId=>{
+        addId(layoutId);
+        getDownstreamNodes(layoutId,'spatial').forEach(spatialId=>{
+          addId(spatialId);
+          getDownstreamNodes(spatialId,'material').forEach(materialId=>{
+            addId(materialId);
+            getDownstreamNodes(materialId,'color').forEach(colorId=>{
+              addId(colorId);
+              getDownstreamNodes(colorId,'lighting').forEach(lightingId=>{
+                addId(lightingId);
+                getDownstreamNodes(lightingId,'decor').forEach(addId);
+              });
+            });
+          });
+        });
+      });
+    }
+  });
+}
+function shouldAutoRunNode(node){
+  if(!node)return false;
+  if(node.type==='diagnosis')return!node.done;
+  if(node.type==='thinking')return!node.p1Done;
+  if(node.type==='translate')return!node.done;
+  if(node.type==='planning')return!node.p2Done;
+  if(node.type==='prompt')return!node.promptPack;
+  if(node.type==='layout'||node.type==='spatial')return!(Array.isArray(node.images)&&node.images.length);
+  if(['material','color','lighting','decor'].includes(node.type))return!node.done;
+  return false;
+}
+async function runAutoUpstreamNode(nodeId){
+  const node=nodes[nodeId];
+  if(!node)return;
+  if(node.type==='diagnosis')await runDiagnosis(nodeId);
+  else if(node.type==='thinking')await runP1(nodeId);
+  else if(node.type==='translate')await runTranslate(nodeId);
+  else if(node.type==='planning')await runP2(nodeId);
+  else if(node.type==='prompt')await runPromptNode(nodeId);
+  else if(node.type==='layout')await runLayoutNode(nodeId,{skipAutoUpstream:true});
+  else if(node.type==='spatial')await runSpatialNode(nodeId,{skipAutoUpstream:true});
+  else if(node.type==='material')await runMaterialNode(nodeId,{skipAutoUpstream:true});
+  else if(node.type==='color')await runColorNode(nodeId,{skipAutoUpstream:true});
+  else if(node.type==='lighting')await runLightingNode(nodeId,{skipAutoUpstream:true});
+  else if(node.type==='decor')await runDecorNode(nodeId,{skipAutoUpstream:true});
+}
+async function autoRunUpstreamChain(nodeId){
+  const startNode=nodes[nodeId];
+  if(!startNode)return;
+  const candidateIds=collectUpstreamChainIds(nodeId);
+  if(startNode.type==='render')extendAutoRunIdsForRender(nodeId,candidateIds);
+  const orderedNodes=[...candidateIds]
+    .map(id=>nodes[id])
+    .filter(node=>node&&AUTO_RUN_PRIORITY[node.type]!=null)
+    .sort((a,b)=>{
+      const pa=AUTO_RUN_PRIORITY[a.type];
+      const pb=AUTO_RUN_PRIORITY[b.type];
+      return pa===pb?a.id.localeCompare(b.id):pa-pb;
+    });
+  for(const node of orderedNodes){
+    if(shouldAutoRunNode(node))await runAutoUpstreamNode(node.id);
+  }
+}
 function getBoardRenderNode(boardId){
   return getUpstreamNode(boardId,'render');
 }
@@ -3195,8 +3306,10 @@ async function runTranslate(id){
   n.running=false;setRunBtns(id,'translate','idle');updateNodeStatusBadge(id);
 }
 
-async function runMaterialNode(id){
+async function runMaterialNode(id,opts={}){
   const n=nodes[id];if(!n||n.type!=='material')return;
+  const strategy=getNodeRunStrategy(n,opts);
+  if(strategy==='auto_upstream')await autoRunUpstreamChain(id);
   const spatialNode=getMaterialSpatialNode(id);
   if(!spatialNode){showToast('请先连接上游空间构型生成节点');return}
   const planningNode=getMaterialPlanningNode(id);
@@ -3233,8 +3346,10 @@ async function runMaterialNode(id){
   updateNodeStatusBadge(id);
 }
 
-async function runColorNode(id){
+async function runColorNode(id,opts={}){
   const n=nodes[id];if(!n||n.type!=='color')return;
+  const strategy=getNodeRunStrategy(n,opts);
+  if(strategy==='auto_upstream')await autoRunUpstreamChain(id);
   const materialNode=getColorMaterialNode(id);
   if(!materialNode||!materialNode.done){showToast('请先连接并完成上游材料逻辑节点');return}
   if(!cfg.apiKey){showToast('请先配置全局推理 API');togglePanel('settingsPanel',true);return}
@@ -3263,8 +3378,10 @@ async function runColorNode(id){
   n.running=false;if(btn){btn.disabled=false;btn.textContent='▶ 色彩逻辑'}updateNodeStatusBadge(id);
 }
 
-async function runLightingNode(id){
+async function runLightingNode(id,opts={}){
   const n=nodes[id];if(!n||n.type!=='lighting')return;
+  const strategy=getNodeRunStrategy(n,opts);
+  if(strategy==='auto_upstream')await autoRunUpstreamChain(id);
   const colorNode=getLightingColorNode(id);
   if(!colorNode||!colorNode.done){showToast('请先连接并完成上游色彩逻辑节点');return}
   if(!cfg.apiKey){showToast('请先配置全局推理 API');togglePanel('settingsPanel',true);return}
@@ -3293,8 +3410,10 @@ async function runLightingNode(id){
   n.running=false;if(btn){btn.disabled=false;btn.textContent='▶ 灯光逻辑'}updateNodeStatusBadge(id);
 }
 
-async function runDecorNode(id){
+async function runDecorNode(id,opts={}){
   const n=nodes[id];if(!n||n.type!=='decor')return;
+  const strategy=getNodeRunStrategy(n,opts);
+  if(strategy==='auto_upstream')await autoRunUpstreamChain(id);
   const lightingNode=getDecorLightingNode(id);
   if(!lightingNode||!lightingNode.done){showToast('请先连接并完成上游灯光逻辑节点');return}
   if(!cfg.apiKey){showToast('请先配置全局推理 API');togglePanel('settingsPanel',true);return}
@@ -3537,8 +3656,10 @@ async function runPromptNode(id){
   updateNodeStatusBadge(id);
 }
 
-async function runLayoutNode(id){
+async function runLayoutNode(id,opts={}){
   const n=nodes[id];if(!n||n.type!=='layout'||n.running)return;
+  const strategy=getNodeRunStrategy(n,opts);
+  if(strategy==='auto_upstream')await autoRunUpstreamChain(id);
   const planningNode=getLayoutPlanningNode(id);
   if(!planningNode||!planningNode.p2Done){showToast('请先连接并完成上游平面规划节点');return}
   const inputNode=getPlanningInputNode(planningNode.id);
@@ -3694,8 +3815,10 @@ ${planBlock}`,
   ].filter(Boolean).join(' ');
 }
 
-async function runSpatialNode(id){
+async function runSpatialNode(id,opts={}){
   const n=nodes[id];if(!n||n.type!=='spatial'||n.running)return;
+  const strategy=getNodeRunStrategy(n,opts);
+  if(strategy==='auto_upstream')await autoRunUpstreamChain(id);
   const layoutNode=getSpatialLayoutNode(id);
   if(!layoutNode||!(layoutNode.images&&layoutNode.images.length)){showToast('请先连接并完成上游平面布局图生成节点');return}
   const planningNode=getSpatialPlanningNode(id);
@@ -5401,15 +5524,7 @@ async function runRenderNode(id){
     sourcePlanning=getPromptPlanningNode(promptNode.id);
     sourceThinking=sourcePlanning?getPlanningThinkingNode(sourcePlanning.id):null;
     sourceLabel=promptNode.id;
-    if(strategy==='auto_upstream'){
-      const sourceDiagnosis=sourceThinking?getConceptDiagnosisNode(sourceThinking.id):null;
-      const sourceTranslate=sourcePlanning?getPlanningTranslateNode(sourcePlanning.id):null;
-      if(sourceDiagnosis&&!sourceDiagnosis.done)await runDiagnosis(sourceDiagnosis.id);
-      if(sourceThinking&&!sourceThinking.p1Done)await runP1(sourceThinking.id);
-      if(sourceTranslate&&!sourceTranslate.done)await runTranslate(sourceTranslate.id);
-      if(sourcePlanning&&!sourcePlanning.p2Done)await runP2(sourcePlanning.id);
-      if(!promptNode.promptPack&&sourcePlanning?.p2Done)await runPromptNode(promptNode.id);
-    }
+    if(strategy==='auto_upstream')await autoRunUpstreamChain(id);
     sourcePrompts=promptNode.promptPack;
     if(!sourcePrompts){showToast('请先运行上游视觉转化节点');return}
   }else if(inputNode){
@@ -5428,10 +5543,7 @@ async function runRenderNode(id){
   }else if(materialNode){
     const spatialNode=getMaterialSpatialNode(materialNode.id);
     const planningNode=getMaterialPlanningNode(materialNode.id);
-    if(strategy==='auto_upstream'){
-      if(spatialNode&&!(spatialNode.images&&spatialNode.images.length))await runSpatialNode(spatialNode.id);
-      if(!materialNode.done)await runMaterialNode(materialNode.id);
-    }
+    if(strategy==='auto_upstream')await autoRunUpstreamChain(id);
     if(!materialNode.done){showToast('请先运行上游材料逻辑节点');return}
     sourcePlanning={p2:planningNode?.p2||'',plan:planningNode?.plan||null};
     sourceThinking={p1:getPlanningThinkingNode(planningNode?.id||'')?.p1||'',master:planningNode?getPlanningThinkingNode(planningNode.id)?.master||'':''};
@@ -5461,13 +5573,7 @@ async function runRenderNode(id){
     const materialNode2=colorNode?getColorMaterialNode(colorNode.id):null;
     const spatialNode=getDecorSpatialNode(decorNode.id);
     const planningNode=getDecorPlanningNode(decorNode.id);
-    if(strategy==='auto_upstream'){
-      if(materialNode2&&!materialNode2.done)await runMaterialNode(materialNode2.id);
-      if(colorNode&&!colorNode.done)await runColorNode(colorNode.id);
-      if(lightingNode&&!lightingNode.done)await runLightingNode(lightingNode.id);
-      if(!decorNode.done)await runDecorNode(decorNode.id);
-      if(spatialNode&&!(spatialNode.images&&spatialNode.images.length))await runSpatialNode(spatialNode.id);
-    }
+    if(strategy==='auto_upstream')await autoRunUpstreamChain(id);
     if(!decorNode.done){showToast('请先运行上游软装逻辑节点');return}
     renderMaterialNode=materialNode2||null;
     renderColorNode=colorNode||null;
@@ -5508,16 +5614,7 @@ async function runRenderNode(id){
     if(!srcConn){showToast('请先连接视觉转化节点，或连接一个含有 Phase 2 内容的结果节点');return}
     const srcNode=nodes[srcConn.from];
     const planningNode=srcNode.type==='result'?getResultPlanningNode(srcNode.id):srcNode.type==='spatial'?getSpatialPlanningNode(srcNode.id):getOutputPlanningNode(srcNode.id);
-    if(strategy==='auto_upstream'&&planningNode){
-      const thinkingNode=planningNode?getPlanningThinkingNode(planningNode.id):null;
-      const diagnosisNode=thinkingNode?getConceptDiagnosisNode(thinkingNode.id):null;
-      const translateNode=planningNode?getPlanningTranslateNode(planningNode.id):null;
-      if(diagnosisNode&&!diagnosisNode.done)await runDiagnosis(diagnosisNode.id);
-      if(thinkingNode&&!thinkingNode.p1Done)await runP1(thinkingNode.id);
-      if(translateNode&&!translateNode.done)await runTranslate(translateNode.id);
-      if(!planningNode.p2Done)await runP2(planningNode.id);
-      if(srcNode.type==='spatial'&&!(srcNode.images&&srcNode.images.length))await runSpatialNode(srcNode.id);
-    }
+    if(strategy==='auto_upstream')await autoRunUpstreamChain(id);
     if(srcNode.type==='spatial'){
       if(!(srcNode.images&&srcNode.images.length)){showToast('空间构型节点尚未生成结果');return}
       sourcePlanning={p2:planningNode?.p2||'',plan:planningNode?.plan||null};
