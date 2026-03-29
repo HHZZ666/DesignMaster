@@ -1944,7 +1944,7 @@ function flushPendingSketches(){
 function autoFitNode(id){
   const n=nodes[id];
   if(!n||n.userSized||n.collapsed||interactionBusy)return;
-  if(!['input','diagnosis','thinking','translate','planning','prompt','render','layout','spatial','material','color','lighting','decor','output','result'].includes(n.type))return;
+  if(!['input','diagnosis','thinking','translate','planning','prompt','render','layout','spatial','material','color','lighting','decor','board','output','result'].includes(n.type))return;
   if(!isNodeNearViewport(id,120))return;
   const el=document.getElementById(id);if(!el)return;
   const head=el.querySelector('.nhead');
@@ -2008,7 +2008,8 @@ function canConnectNodes(fromId,toId){
     (ft==='prompt'&&tt==='render')||
     (ft==='output'&&tt==='render')||
     (ft==='result'&&tt==='render')||
-    (ft==='render'&&tt==='output')
+    (ft==='render'&&tt==='output')||
+    (ft==='render'&&tt==='board')
   );
 }
 
@@ -2139,6 +2140,14 @@ function getNodeStatusMeta(id){
     if(!lightingNode)return{label:'未连接',cls:'err'};
     if(!lightingNode.done)return{label:'待灯光',cls:'warn'};
     if(n.done)return{label:'已完成',cls:'ok'};
+    return{label:'待运行',cls:'warn'};
+  }
+  if(n.type==='board'){
+    if(n.lastError)return{label:'失败',cls:'err'};
+    const renderNode=getBoardRenderNode(id);
+    if(!renderNode)return{label:'未连接',cls:'err'};
+    if(!(renderNode.images&&renderNode.images.length))return{label:'待渲染',cls:'warn'};
+    if(n.board)return{label:'已完成',cls:'ok'};
     return{label:'待运行',cls:'warn'};
   }
   if(n.type==='result'){
@@ -2480,7 +2489,7 @@ function getNextNodeChoices(fromId){
   if(ft==='decor')return[{type:'render',label:'渲染节点',hint:'N7'}];
   if(ft==='prompt')return[{type:'render',label:'渲染节点',hint:'N5'}];
   if(ft==='output'||ft==='result')return[{type:'render',label:'渲染节点',hint:'N5'}];
-  if(ft==='render')return[{type:'output',label:'输出节点',hint:'预览'}];
+  if(ft==='render')return[{type:'board',label:'物料软装展示板',hint:'N8'},{type:'output',label:'输出节点',hint:'预览'}];
   return[];
 }
 function openConnMenu(fromId,clientX,clientY){
@@ -2532,6 +2541,7 @@ function createNodeFromCanvasMenu(type){
   else if(type==='decor')addDecorNode(x,y);
   else if(type==='prompt')addPromptNode(x,y);
   else if(type==='render')addRenderNode(x,y);
+  else if(type==='board')addBoardNode(x,y);
   else if(type==='output')addResultTriplet(x,y);
   closeCanvasMenu();
   showToast('节点已创建');
@@ -2553,6 +2563,7 @@ function createNodeFromConnMenu(type){
   else if(type==='lighting')nid=addLightingNode(x,y);
   else if(type==='decor')nid=addDecorNode(x,y);
   else if(type==='prompt')nid=addPromptNode(x,y);
+  else if(type==='board')nid=addBoardNode(x,y);
   else if(type==='output'){
     if(nodes[connMenuState.fromId]?.type==='planning'){
       addResultTriplet(x,y,connMenuState.fromId);
@@ -2883,6 +2894,29 @@ function getRenderMaterialNode(renderId){
 }
 function getBoardRenderNode(boardId){
   return getUpstreamNode(boardId,'render');
+}
+function getBoardDesignText(boardId){
+  const renderNode=getBoardRenderNode(boardId);
+  if(!renderNode)return'';
+  const decorNode=getUpstreamNode(renderNode.id,'decor');
+  if(decorNode){
+    const lightingNode=getDecorLightingNode(decorNode.id);
+    const colorNode=lightingNode?getLightingColorNode(lightingNode.id):null;
+    const materialNode=colorNode?getColorMaterialNode(colorNode.id):null;
+    const planningNode=getDecorPlanningNode(decorNode.id);
+    const thinkingNode=planningNode?getPlanningThinkingNode(planningNode.id):null;
+    return [
+      thinkingNode?.p1||'',
+      planningNode?.p2||'',
+      materialNode?.result||'',
+      colorNode?.result||'',
+      lightingNode?.result||'',
+      decorNode?.result||''
+    ].filter(Boolean).join('\n\n---\n\n');
+  }
+  const srcConn=conns.find(c=>c.to===renderNode.id&&['output','result'].includes(nodes[c.from]?.type));
+  const srcNode=srcConn?nodes[srcConn.from]:null;
+  return srcNode?`${srcNode.p1||''}\n\n${srcNode.p2||''}`:'';
 }
 
 function getOutputPlanningNode(outputId){
@@ -4114,6 +4148,7 @@ function autoLayout(){
   const decors=Object.keys(nodes).filter(id=>nodes[id].type==='decor');
   const prompts=Object.keys(nodes).filter(id=>nodes[id].type==='prompt');
   const renders=Object.keys(nodes).filter(id=>nodes[id].type==='render');
+  const boards=Object.keys(nodes).filter(id=>nodes[id].type==='board');
   const resultNodes=Object.keys(nodes).filter(id=>nodes[id].type==='result');
   const outs=Object.keys(nodes).filter(id=>nodes[id].type==='output');
   ins.forEach((id,i)=>{nodes[id].x=60;nodes[id].y=i*320+60;const el=document.getElementById(id);if(el){el.style.left='60px';el.style.top=(i*320+60)+'px'}});
@@ -4129,6 +4164,7 @@ function autoLayout(){
   decors.forEach((id,i)=>{nodes[id].x=3960;nodes[id].y=i*340+60;const el=document.getElementById(id);if(el){el.style.left='3960px';el.style.top=(i*340+60)+'px'}});
   prompts.forEach((id,i)=>{nodes[id].x=4300;nodes[id].y=i*320+60;const el=document.getElementById(id);if(el){el.style.left='4300px';el.style.top=(i*320+60)+'px'}});
   renders.forEach((id,i)=>{nodes[id].x=4640;nodes[id].y=i*360+60;const el=document.getElementById(id);if(el){el.style.left='4640px';el.style.top=(i*360+60)+'px'}});
+  boards.forEach((id,i)=>{nodes[id].x=5020;nodes[id].y=i*420+60;const el=document.getElementById(id);if(el){el.style.left='5020px';el.style.top=(i*420+60)+'px'}});
   resultNodes.forEach((id,i)=>{nodes[id].x=1760;nodes[id].y=i*560+60;const el=document.getElementById(id);if(el){el.style.left='1760px';el.style.top=(i*560+60)+'px'}});
   outs.forEach((id,i)=>{nodes[id].x=2780;nodes[id].y=i*360+60;const el=document.getElementById(id);if(el){el.style.left='2780px';el.style.top=(i*360+60)+'px'}});
   drawConnsQueued();renderResultGroupFrames();showToast('布局已整理');
@@ -4237,6 +4273,7 @@ function exportMD(){
     else if(n.type==='color'){ls.push('---','','## 色彩逻辑 '+id,'');if(n.result)ls.push(n.result,'')}
     else if(n.type==='lighting'){ls.push('---','','## 灯光逻辑 '+id,'');if(n.result)ls.push(n.result,'')}
     else if(n.type==='decor'){ls.push('---','','## 软装逻辑 '+id,'');if(n.result)ls.push(n.result,'')}
+    else if(n.type==='board'){ls.push('---','','## 物料软装展示板 '+id,'');if(n.board)ls.push(JSON.stringify(n.board,null,2),'')}
     else{if(n.p1)ls.push('---','','## Phase 1 · '+id,'',n.p1,'');if(n.p2)ls.push('---','','## Phase 2 · '+id,'',n.p2,'')}
   });
   const blob=new Blob([ls.join('\n')],{type:'text/markdown'});
@@ -4493,6 +4530,8 @@ function ensureNodeDefaultsForImport(n){
     n.model=n.model||cfg.model;n.result=n.result||'';n.data=n.data||null;n.done=!!n.done;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||340;n.h=n.h||320;
   }else if(n.type==='decor'){
     n.model=n.model||cfg.model;n.result=n.result||'';n.data=n.data||null;n.done=!!n.done;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||340;n.h=n.h||320;
+  }else if(n.type==='board'){
+    n.board=n.board||null;n.lastError=n.lastError||'';n.collapsed=!!n.collapsed;n.w=n.w||360;n.h=n.h||520;
   }else if(n.type==='prompt'){
     n.model=n.model||cfg.model;n.stylePreset=n.stylePreset||'写实';n.aspectRatio=n.aspectRatio||'4:3';n.visualMode=n.visualMode||'空间渲染';n.promptPack=n.promptPack||null;n.collapsed=!!n.collapsed;n.w=n.w||320;n.h=n.h||280;
   }else if(n.type==='render'){
@@ -4899,6 +4938,7 @@ function runWorkflowCheck(){
   const decors=ids.filter(id=>nodes[id].type==='decor');
   const prompts=ids.filter(id=>nodes[id].type==='prompt');
   const renders=ids.filter(id=>nodes[id].type==='render');
+  const boards=ids.filter(id=>nodes[id].type==='board');
 
   if(!inputs.length)push('输入节点','err','未发现输入节点','至少需要 1 个 N1 输入节点');
   else push('输入节点','ok',`共 ${inputs.length} 个`,`已发现输入节点`);
@@ -5004,6 +5044,15 @@ function runWorkflowCheck(){
   const renderConfigMissing=renders.filter(id=>!(nodes[id].dalleKey||cfg.imgApiKey||cfg.apiKey));
   if(renders.length){
     push('渲染配置',renderConfigMissing.length?'err':'ok',renderConfigMissing.length?`缺少 Key ${renderConfigMissing.length} 个`:'全部就绪',renderConfigMissing.length?renderConfigMissing.join(', '):'所有渲染节点均可读取 API Key');
+  }
+
+  const brokenBoards=boards.filter(id=>!getBoardRenderNode(id));
+  if(boards.length){
+    push('展示板链路',brokenBoards.length?'err':'ok',brokenBoards.length?`断链 ${brokenBoards.length} 个`:`共 ${boards.length} 个`,brokenBoards.length?brokenBoards.join(', '):'均已连接渲染节点');
+  }
+  const pendingBoards=boards.filter(id=>getBoardRenderNode(id)&&!nodes[id].board);
+  if(boards.length){
+    push('展示板状态',pendingBoards.length?'err':'ok',pendingBoards.length?`待运行 ${pendingBoards.length} 个`:'全部就绪',pendingBoards.length?pendingBoards.join(', '):'所有展示板节点都已有结果');
   }
 
   result.classList.add('show');
@@ -5763,6 +5812,38 @@ function removeRenderRef(id,i){
   renderRenderRefChips(id);
 }
 
+async function analyzeMaterialBoardFromImages(images,designText,key){
+  const parts=[];
+  if(String(designText||'').trim()){
+    parts.push({text:`以下是设计方案文字，请结合图像进行物料识别：\n\n${String(designText).slice(0,3000)}\n\n---\n请分析以下效果图并输出完整物料清单JSON：`});
+  }else{
+    parts.push({text:'请分析以下建筑效果图，输出完整物料清单JSON：'});
+  }
+  (images||[]).forEach(img=>{
+    const b64=String(img.url||'').split(',')[1];
+    const mime=String(img.url||'').split(';')[0].split(':')[1];
+    if(b64&&mime)parts.push({inlineData:{mimeType:mime,data:b64}});
+  });
+  const gemEp=`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${key}`;
+  const res=await dmFetch(gemEp,{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({
+      contents:[{role:'user',parts:[...parts,{text:SYS_MATERIAL}]}],
+      generationConfig:{maxOutputTokens:4096,temperature:0.2}
+    })
+  });
+  if(!res.ok){
+    const t=await res.text();
+    throw new Error(`Gemini Vision ${res.status}: ${t.slice(0,120)}`);
+  }
+  const d=await res.json();
+  const raw=d.candidates?.[0]?.content?.parts?.[0]?.text||'';
+  const mb=safeParseJSON(raw);
+  if(!mb)throw new Error('物料板 JSON 解析失败');
+  return mb;
+}
+
 /* ── MATERIAL BOARD ── */
 const SYS_MATERIAL=`你是一位专业室内设计物料顾问，擅长从建筑效果图中精准识别和拆解设计物料。
 
@@ -5946,6 +6027,85 @@ function renderMaterialBoard(id,mb){
   </div>`;
   html+='</div>';
   content.innerHTML=html;
+}
+
+function renderBoardNode(id,mb){
+  const content=document.getElementById('board_content_'+id);
+  if(!content)return;
+
+  const cats={};
+  (mb.materials||[]).forEach(m=>{
+    const cat=m.category||'其他';
+    if(!cats[cat])cats[cat]=[];
+    cats[cat].push(m);
+  });
+
+  let html=`<div style="margin-top:8px">`;
+  if(mb.palette&&mb.palette.length){
+    html+=`<div class="mb-section-title">色彩体系</div>`;
+    html+=`<div style="display:flex;gap:0;margin-bottom:10px;border-radius:5px;overflow:hidden;border:1px solid var(--b1)">`;
+    mb.palette.forEach(p=>{
+      const txtClr=isLightColor(p.hex||'#888')?'rgba(0,0,0,.55)':'rgba(255,255,255,.65)';
+      html+=`<div style="flex:1;height:36px;background:${escH(p.hex||'#888')};display:flex;flex-direction:column;align-items:center;justify-content:center;min-width:0" title="${escH(p.name)} · ${escH(p.role||'')}">
+        <span style="font-size:7px;color:${txtClr};letter-spacing:.03em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:90%;text-align:center">${escH(p.name||'')}</span>
+      </div>`;
+    });
+    html+=`</div>`;
+  }
+  Object.entries(cats).forEach(([cat,items])=>{
+    const cs=MB_CAT[cat]||{bg:'rgba(80,78,72,.2)',color:'#8a8070'};
+    html+=`<div class="mb-section-title" style="margin-top:10px">${escH(cat)}</div>`;
+    html+=items.map(m=>`<div class="mb-item">
+      <div class="mb-item-top">
+        <span class="mb-cat" style="background:${cs.bg};color:${cs.color}">${escH(cat)}</span>
+        <span class="mb-pri">${escH(m.priority||'')}</span>
+      </div>
+      <div class="mb-name">${escH(m.name||'未命名物料')}</div>
+      <div class="mb-spec">${escH(m.spec||'')}</div>
+      <div class="mb-meta-row">
+        <span>${escH(m.color||'')}</span>
+        <span>${escH(m.price_ref||'')}</span>
+      </div>
+      ${m.note?`<div class="mb-note">${escH(m.note)}</div>`:''}
+    </div>`).join('');
+  });
+  if(mb.summary){
+    html+=`<div class="mb-summary">
+      <div>总项数：${escH(String(mb.summary.total_items||0))}</div>
+      <div>${escH(mb.summary.cost_note||'')}</div>
+    </div>`;
+  }
+  html+=`</div>`;
+  content.innerHTML=html;
+  queueAutoFitNode(id);
+}
+
+async function runBoardNode(id){
+  const n=nodes[id];
+  if(!n||n.type!=='board'||n.running)return;
+  const renderNode=getBoardRenderNode(id);
+  if(!renderNode){showToast('请先连接上游渲染节点');return}
+  if(!(renderNode.images&&renderNode.images.length)){showToast('请先完成上游渲染节点');return}
+  const gemKey=cfg.imgApiKey||cfg.apiKey||'';
+  if(!gemKey){showToast('请先配置 Gemini 图像 API');togglePanel('settingsPanel',true);return}
+  n.running=true;n.lastError='';updateNodeStatusBadge(id);
+  const btn=document.getElementById('bbtn_'+id);
+  const content=document.getElementById('board_content_'+id);
+  if(btn){btn.disabled=true;btn.textContent='⏳ 分析中…'}
+  if(content)content.innerHTML='<div class="mb-loading">Gemini Vision 正在生成物料软装展示板…</div>';
+  try{
+    const mb=await analyzeMaterialBoardFromImages(renderNode.images,getBoardDesignText(id),gemKey);
+    n.board=mb;
+    renderBoardNode(id,mb);
+    showToast(`✓ 展示板生成完成：${mb.materials?.length||0} 项物料`);
+  }catch(err){
+    n.lastError=err.message||String(err);
+    if(content)content.innerHTML=`<div class="mb-loading" style="color:var(--red)">分析失败：${escH(String(n.lastError).slice(0,80))}</div>`;
+    showToast('展示板生成失败：'+String(n.lastError).slice(0,40));
+  }
+  n.running=false;
+  if(btn){btn.disabled=false;btn.textContent='▶ 物料软装展示板'}
+  updateNodeStatusBadge(id);
 }
 
 function isLightColor(hex){
