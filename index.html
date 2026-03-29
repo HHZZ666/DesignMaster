@@ -746,7 +746,7 @@ let tf={x:0,y:0,s:1};
 let panning=false,panSt={x:0,y:0},panOr={x:0,y:0};
 let selecting=false,selStart={x:0,y:0},selCurrent={x:0,y:0};
 let dragging=null,resizing=null,connecting=null,connLine=null,connMenuState=null,canvasMenuState=null;
-let interactionBusy=false,interactionReleaseTimer=0,lastConnDrawTs=0,connDrawTimer=0;
+let interactionBusy=false,interactionReleaseTimer=0;
 let history=[],runHist=[];
 const nativeFetch=window.fetch.bind(window);
 const mdCache=new Map();
@@ -754,6 +754,8 @@ const p2StreamPaintTimers={};
 let drawConnsRaf=0;
 let imageLazyObserver=null;
 let viewportRefreshTimer=0;
+let viewportRefreshRaf=0;
+let resultGroupFramesRaf=0;
 
 function headersToObj(headers){
   if(!headers)return {};
@@ -810,16 +812,31 @@ function shouldRenderNodeLite(id){
   return !isNodeNearViewport(id,220);
 }
 
-function scheduleViewportNodeRefresh(){
+function runViewportNodeRefresh(){
+  viewportRefreshRaf=0;
+  let changed=false;
+  Object.keys(nodes).forEach(id=>{
+    const n=nodes[id];if(!n)return;
+    const lite=shouldRenderNodeLite(id);
+    if(!!n._liteRendered!==lite){
+      renderNode(id);
+      changed=true;
+    }
+  });
+  if(changed)drawConnsQueued();
+}
+
+function scheduleViewportNodeRefresh(immediate=false){
   clearTimeout(viewportRefreshTimer);
-  viewportRefreshTimer=setTimeout(()=>{
-    Object.keys(nodes).forEach(id=>{
-      const n=nodes[id];if(!n)return;
-      const lite=shouldRenderNodeLite(id);
-      if(!!n._liteRendered!==lite)renderNode(id);
-    });
-    drawConnsQueued();
-  },90);
+  const queueRefresh=()=>{
+    if(viewportRefreshRaf)return;
+    viewportRefreshRaf=requestAnimationFrame(runViewportNodeRefresh);
+  };
+  if(immediate){
+    queueRefresh();
+    return;
+  }
+  viewportRefreshTimer=setTimeout(queueRefresh,90);
 }
 
 async function analyzeRuntimeFailure(source,errorText){
@@ -1989,6 +2006,10 @@ ${liteBody((n.images&&n.images.length)||n.p2?'已存在结果内容，移入视�
 <div class="resize-handle" onmousedown="startResize(event,'${id}','both')"></div>`;
     if(n.p1||n.p2||(n.images&&n.images.length))setTimeout(()=>restoreOut(id),10);
   }
+  if(n.collapsed){
+    const body=el.querySelector('.nbody');
+    if(body)body.remove();
+  }
   document.getElementById('canvas').appendChild(el);
   el.addEventListener('mousedown',()=>selectNode(id));
   if(n.type==='result'&&n.groupId)setTimeout(()=>{syncResultGroupVisibility(n.groupId);renderResultGroupFrames();},0);
@@ -2074,19 +2095,9 @@ function queueAutoFitNode(id){
 }
 
 function drawConnsQueued(){
-  if(drawConnsRaf||connDrawTimer)return;
-  const now=performance.now();
-  const wait=interactionBusy?Math.max(0,32-(now-lastConnDrawTs)):0;
-  if(wait>0){
-    connDrawTimer=setTimeout(()=>{
-      connDrawTimer=0;
-      drawConnsQueued();
-    },wait);
-    return;
-  }
+  if(drawConnsRaf)return;
   drawConnsRaf=requestAnimationFrame(()=>{
     drawConnsRaf=0;
-    lastConnDrawTs=performance.now();
     drawConns();
   });
 }
@@ -2492,7 +2503,7 @@ function getResultGroupMap(){
   });
   return groups;
 }
-function renderResultGroupFrames(){
+function renderResultGroupFramesNow(){
   const canvas=document.getElementById('canvas');
   if(!canvas)return;
   canvas.querySelectorAll('.node-group-frame').forEach(el=>el.remove());
@@ -2530,13 +2541,21 @@ function renderResultGroupFrames(){
   });
 }
 
+function renderResultGroupFrames(){
+  if(resultGroupFramesRaf)return;
+  resultGroupFramesRaf=requestAnimationFrame(()=>{
+    resultGroupFramesRaf=0;
+    renderResultGroupFramesNow();
+  });
+}
+
 /* ── DRAG / CONNECT / PAN / ZOOM ── */
 function startDrag(e,id){
   if(e.button!==0)return;e.stopPropagation();
   const wr=document.getElementById('canvasWrap').getBoundingClientRect();
   const n=nodes[id];
   const px=(e.clientX-wr.left-tf.x)/tf.s,py=(e.clientY-wr.top-tf.y)/tf.s;
-  dragging={id,ox:px-n.x,oy:py-n.y};
+  dragging={id,ox:px-n.x,oy:py-n.y,startX:n.x,startY:n.y,moved:false};
   setInteractionBusy(true);
   selectNode(id);
 }
@@ -2654,13 +2673,13 @@ function createNodeFromConnMenu(type){
     if(nodes[connMenuState.fromId]?.type==='planning'){
       addResultTriplet(x,y,connMenuState.fromId);
       closeConnMenu();
-      drawConns();
+      drawConnsQueued();
       showToast('逻辑结果与布局生成节点已创建并连接');
       return;
     }else{
       addResultTriplet(x,y);
       closeConnMenu();
-      drawConns();
+      drawConnsQueued();
       showToast('逻辑结果与布局生成节点已创建');
       return;
     }
@@ -2668,7 +2687,7 @@ function createNodeFromConnMenu(type){
   else if(type==='render')nid=addRenderNode(x,y);
   if(nid)conns.push({from:connMenuState.fromId,to:nid});
   closeConnMenu();
-  drawConns();
+  drawConnsQueued();
   showToast('节点已创建并连接');
 }
 function onGMM(e){
@@ -2693,10 +2712,11 @@ function onGMM(e){
     const wr=document.getElementById('canvasWrap').getBoundingClientRect();
     const nx=Math.max(0,(e.clientX-wr.left-tf.x)/tf.s-dragging.ox);
     const ny=Math.max(0,(e.clientY-wr.top-tf.y)/tf.s-dragging.oy);
-    nodes[dragging.id].x=nx;nodes[dragging.id].y=ny;
-    const el=document.getElementById(dragging.id);el.style.left=nx+'px';el.style.top=ny+'px';
-    drawConnsQueued();
-    renderResultGroupFrames();
+    const n=nodes[dragging.id];
+    n.x=nx;n.y=ny;
+    dragging.moved=true;
+    const el=document.getElementById(dragging.id);
+    if(el)el.style.transform=`translate(${nx-dragging.startX}px,${ny-dragging.startY}px)`;
   }
   if(connecting&&connLine){
     const wr=document.getElementById('canvasWrap').getBoundingClientRect();
@@ -2742,7 +2762,21 @@ function onGMU(e){
     if(connLine){connLine.remove();connLine=null}
     connecting=null;drawConnsQueued();renderResultGroupFrames();
   }
-  if(dragging)dragging=null;
+  if(dragging){
+    const n=nodes[dragging.id];
+    const el=document.getElementById(dragging.id);
+    if(n&&el){
+      el.style.transform='';
+      el.style.left=n.x+'px';
+      el.style.top=n.y+'px';
+    }
+    if(dragging.moved){
+      drawConnsQueued();
+      renderResultGroupFrames();
+      scheduleViewportNodeRefresh(true);
+    }
+    dragging=null;
+  }
   if(resizing)resizing=null;
   if(selecting){selecting=false;finishSelectionBox()}
   if(panning){panning=false;document.getElementById('canvas').classList.remove('panning')}
@@ -2796,7 +2830,7 @@ function applyTF(){
   document.getElementById('zVal').textContent=Math.round(tf.s*100)+'%';
   drawConnsQueued();
   renderResultGroupFrames();
-  if(!interactionBusy)scheduleViewportNodeRefresh();
+  scheduleViewportNodeRefresh(interactionBusy);
 }
 
 /* ── CONNECTIONS ── */
@@ -3327,7 +3361,7 @@ async function runP1(id){
   if(!targets.length){
     const gid=addTranslateNode(n.x+390,n.y);
     conns.push({from:id,to:gid});
-    drawConns();
+    drawConnsQueued();
     targets=[gid];
     showToast('已自动创建概念转译节点');
   }
@@ -4718,6 +4752,7 @@ function closeLB(){
 function escH(s){return(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 function ensureLazyImageObserver(){
   if(imageLazyObserver||!('IntersectionObserver' in window))return imageLazyObserver;
+  const root=document.getElementById('canvasWrap')||null;
   imageLazyObserver=new IntersectionObserver((entries)=>{
     entries.forEach(entry=>{
       if(!entry.isIntersecting)return;
@@ -4726,13 +4761,21 @@ function ensureLazyImageObserver(){
       if(ds&&!img.getAttribute('src'))img.setAttribute('src',ds);
       imageLazyObserver.unobserve(img);
     });
-  },{root:null,rootMargin:'160px 0px',threshold:0.01});
+  },{root,rootMargin:'200px 0px',threshold:0.01});
   return imageLazyObserver;
 }
 function bindLazyImages(root){
   const obs=ensureLazyImageObserver();
-  if(!root||!obs)return;
-  root.querySelectorAll('img[data-src]').forEach(img=>obs.observe(img));
+  if(!root)return;
+  root.querySelectorAll('img[data-src]').forEach(img=>{
+    img.loading='lazy';
+    img.decoding='async';
+    if(obs)obs.observe(img);
+    else{
+      const ds=img.getAttribute('data-src');
+      if(ds&&!img.getAttribute('src'))img.setAttribute('src',ds);
+    }
+  });
 }
 /* ── ROOM POPUP ── */
 let popupTimer=null;
